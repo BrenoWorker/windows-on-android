@@ -186,6 +186,7 @@ public:
         Gfx& g = *ui.g;
         if (tabs_.empty()) return;
         g.rect(c, kBg);
+        if (ui.hovering(c)) ui.cursor = CursorText;
         for (auto& t : tabs_)
             if (t->profile == ProfileLinux) pump(*t);
         for (int i = (int)tabs_.size() - 1; i >= 0; i--)

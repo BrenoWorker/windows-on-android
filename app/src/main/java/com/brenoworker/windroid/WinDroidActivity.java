@@ -18,6 +18,7 @@ import android.view.DisplayCutout;
 import android.view.PixelCopy;
 import android.view.Gravity;
 import android.view.MotionEvent;
+import android.view.PointerIcon;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
@@ -128,6 +129,8 @@ public class WinDroidActivity extends NativeActivity {
     private Downloads downloads;
     private Extensions extensions;
     private WebCache webCache;
+    private CursorOverlay cursor;
+    private boolean pointerHidden;
 
     private final class Browser {
         final int id;
@@ -412,6 +415,7 @@ public class WinDroidActivity extends NativeActivity {
     @SuppressWarnings("deprecation")
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        cursor = new CursorOverlay(this);
         Window window = getWindow();
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         if (Build.VERSION.SDK_INT >= 28) {
@@ -559,6 +563,17 @@ public class WinDroidActivity extends NativeActivity {
         if (cmd.startsWith("cache.")) return cacheCommand(cmd, arg);
         if (cmd.equals("url.open")) {
             openExternal(arg);
+            return "";
+        }
+        if (cmd.equals("cursor")) {
+            ui(new Runnable() {
+                @Override
+                public void run() {
+                    if (cursor == null) return;
+                    cursor.fromNative(arg);
+                    systemPointer(!arg.startsWith("1"));
+                }
+            });
             return "";
         }
         if (cmd.equals("clip.get")) return clipboardText();
@@ -720,6 +735,17 @@ public class WinDroidActivity extends NativeActivity {
         }
     }
 
+    private void systemPointer(boolean show) {
+        boolean hide = !show;
+        if (hide == pointerHidden) return;
+        pointerHidden = hide;
+        try {
+            getWindow().getDecorView().setPointerIcon(hide ? PointerIcon.getSystemIcon(this, PointerIcon.TYPE_NULL) : null);
+        } catch (Throwable ignored) {
+            return;
+        }
+    }
+
     private void openExternal(final String url) {
         if (url == null || !(url.startsWith("http://") || url.startsWith("https://"))) return;
         ui(new Runnable() {
@@ -849,6 +875,7 @@ public class WinDroidActivity extends NativeActivity {
         for (Browser b : browsers.values()) release(b);
         if (extensions != null) extensions.destroy();
         if (webCache != null) webCache.destroy();
+        if (cursor != null) cursor.dismiss();
         browsers.clear();
         if (spare != null) {
             spare.destroy();
@@ -912,7 +939,17 @@ public class WinDroidActivity extends NativeActivity {
 
     @SuppressLint("SetJavaScriptEnabled")
     private WebView buildWebView() {
-        WebView web = new WebView(this);
+        WebView web = new WebView(this) {
+            @Override
+            public PointerIcon onResolvePointerIcon(MotionEvent event, int pointerIndex) {
+                if (pointerHidden) return PointerIcon.getSystemIcon(getContext(), PointerIcon.TYPE_NULL);
+                return super.onResolvePointerIcon(event, pointerIndex);
+            }
+        };
+        web.setOnHoverListener((v, event) -> {
+            if (cursor != null) cursor.fromScreen(event.getRawX(), event.getRawY(), CursorOverlay.ARROW);
+            return false;
+        });
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
@@ -945,7 +982,10 @@ public class WinDroidActivity extends NativeActivity {
         final int[] touch = new int[2];
         final WebView page = web;
         web.setOnTouchListener((v, event) -> {
-            if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+            int am = event.getActionMasked();
+            if (cursor != null && (am == MotionEvent.ACTION_DOWN || am == MotionEvent.ACTION_MOVE))
+                cursor.fromScreen(event.getRawX(), event.getRawY(), CursorOverlay.ARROW);
+            if (am == MotionEvent.ACTION_DOWN) {
                 touch[0] = (int) event.getRawX();
                 touch[1] = (int) event.getRawY();
             }

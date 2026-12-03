@@ -99,6 +99,9 @@ struct Config {
     int wallpaper = 0;
     int scalePct = 100;
     bool taskbarLeft = false;
+    bool cursor = true;
+    int cursorSize = 0;
+    bool cursorBlack = false;
     bool use24h = true;
     std::string user = "User";
     bool sounds = true;
@@ -243,6 +246,11 @@ private:
     void drawSpinner(float cx, float cy, float r, Color c);
     void drawDesktopIcons(bool cap);
     void drawWindow(AppWindow* w, bool cap);
+    void syncCursor();
+    AppWindow* windowAt(float x, float y);
+    std::string cursorMsg_;
+    bool cursorSeen_ = false;
+    AppWindow* hoverWin_ = nullptr;
     void drawTaskbar(bool cap);
     void drawStart(bool cap);
     void drawQuick(bool cap);

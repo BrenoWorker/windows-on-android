@@ -343,12 +343,51 @@ private:
         return y + 48;
     }
 
+    float mouseSection(Ui& ui, float x, float y, float w) {
+        Gfx& g = *ui.g;
+        const Theme& th = *ui.th;
+        Config& cfg = shell->config();
+        g.textBold(x, y, 13, "Mouse pointer", th.text);
+        y += 26;
+        float ty = y;
+        y = row(ui, x, y, w, IcGlyphCursor, "Show the mouse pointer", "A Windows pointer follows your finger and stays where you last touched");
+        bool on = cfg.cursor;
+        if (ui.toggle({x + w - 64, ty + 22, 48, 20}, on)) {
+            cfg.cursor = on;
+            shell->saveConfig();
+        }
+        g.text(x + w - 104, ty + 23, 12, on ? "On" : "Off", th.text);
+        if (!cfg.cursor) return y + 18;
+        const char* sizes[] = {"1", "2", "3", "4"};
+        ty = y;
+        y = row(ui, x, y, w, IcGlyphPlus, "Size", "");
+        for (int i = 0; i < 4; i++) {
+            if (ui.button({x + w - 4 * 50 - 10 + i * 50, ty + 16, 44, 32}, sizes[i], cfg.cursorSize == i)) {
+                cfg.cursorSize = i;
+                shell->saveConfig();
+            }
+        }
+        ty = y;
+        y = row(ui, x, y, w, IcGlyphBrush, "Style", "");
+        if (ui.button({x + w - 196, ty + 16, 88, 32}, "White", !cfg.cursorBlack)) {
+            cfg.cursorBlack = false;
+            shell->saveConfig();
+        }
+        if (ui.button({x + w - 102, ty + 16, 88, 32}, "Black", cfg.cursorBlack)) {
+            cfg.cursorBlack = true;
+            shell->saveConfig();
+        }
+        return y + 18;
+    }
+
     float pageBluetooth(Ui& ui, float x, float y, float w) {
         Gfx& g = *ui.g;
         const Theme& th = *ui.th;
         if (!shell->platform().sys) {
+            y = mouseSection(ui, x, y, w);
             return row(ui, x, y, w, IcGlyphBluetooth, "Bluetooth", "Bluetooth is only available on Android");
         }
+        y = mouseSection(ui, x, y, w);
         pollBluetooth();
         y = drawToast(ui, x, y, w);
         if (!btSupported_) return row(ui, x, y, w, IcGlyphBluetooth, "Bluetooth", "This device doesn't have Bluetooth");

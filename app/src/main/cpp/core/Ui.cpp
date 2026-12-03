@@ -130,6 +130,7 @@ bool Ui::radio(const Rect& r, const std::string& label, bool selected) {
 }
 
 bool Ui::lineEdit(const Rect& r, LineEdit& e, bool& focused, const std::string& placeholder, float size, float indent, float radius) {
+    if (hovering(r)) cursor = CursorText;
     if (clicked(r)) {
         focused = true;
         requestKeyboard = true;

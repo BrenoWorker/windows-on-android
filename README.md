@@ -136,6 +136,10 @@ UnRAR license: UnRAR source code may be used in any software to handle RAR archi
 
 Files downloaded in the Browser go to `C:\Users\User\Downloads`. A downloads button appears in the toolbar with a progress ring, and its flyout lists recent downloads with size, speed and time left, plus cancel, retry, open file and show in folder. Links, `data:` URLs and `blob:` URLs created by web apps (including the `<a download>` name) are supported.
 
+## Mouse pointer
+
+A Windows 11 style mouse pointer follows your finger and stays where you last touched, over the desktop, the apps and web pages too (it's drawn in its own layer above the Browser). It changes shape like on Windows: text I-beam over text boxes and terminals, diagonal resize arrows on the window resize corner. A physical mouse moves it too (hover), and Android's own pointer is hidden so there's only one. Turn it off, change its size (4 sizes) or switch between white and black in Settings > Bluetooth & devices > Mouse pointer.
+
 ## Desktop site mode
 
 The monitor button in the Browser makes websites (Google included) see a Windows PC running Google Chrome, not an Android phone:

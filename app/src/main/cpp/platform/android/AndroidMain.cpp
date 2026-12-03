@@ -479,6 +479,10 @@ int32_t onInput(android_app* app, AInputEvent* event) {
         int32_t masked = action & AMOTION_EVENT_ACTION_MASK;
         size_t index = (size_t)((action & AMOTION_EVENT_ACTION_POINTER_INDEX_MASK) >> AMOTION_EVENT_ACTION_POINTER_INDEX_SHIFT);
         switch (masked) {
+            case AMOTION_EVENT_ACTION_HOVER_ENTER:
+            case AMOTION_EVENT_ACTION_HOVER_MOVE:
+                if (e.primaryPointer < 0) e.shell->pointer(1, AMotionEvent_getX(event, 0), AMotionEvent_getY(event, 0));
+                return 1;
             case AMOTION_EVENT_ACTION_DOWN:
                 e.primaryPointer = AMotionEvent_getPointerId(event, 0);
                 e.shell->pointer(0, AMotionEvent_getX(event, 0), AMotionEvent_getY(event, 0));
@@ -518,6 +522,7 @@ int32_t onInput(android_app* app, AInputEvent* event) {
         int32_t code = AKeyEvent_getKeyCode(event);
         int32_t action = AKeyEvent_getAction(event);
         if (code == AKEYCODE_BACK) {
+            if ((AInputEvent_getSource(event) & AINPUT_SOURCE_MOUSE) == AINPUT_SOURCE_MOUSE) return 1;
             if (action == AKEY_EVENT_ACTION_UP) e.shell->back();
             return 1;
         }

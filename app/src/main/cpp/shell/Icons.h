@@ -67,6 +67,7 @@ enum IconId {
     IcGlyphGamepad,
     IcArchive,
     IcGlyphPuzzle,
+    IcGlyphCursor,
 };
 
 void drawIcon(Gfx& g, IconId id, const Rect& r, Color glyph, float battery = 1.0f);

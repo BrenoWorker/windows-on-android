@@ -37,6 +37,8 @@ struct LineEdit {
     bool apply(const std::vector<uint32_t>& chars, const std::vector<int>& keys);
 };
 
+enum UiCursor { CursorArrow = 0, CursorText = 1, CursorResizeNWSE = 2, CursorResizeWE = 3, CursorResizeNS = 4, CursorMove = 5, CursorHand = 6 };
+
 struct Ui {
     Gfx* g = nullptr;
     Theme* th = nullptr;
@@ -50,6 +52,8 @@ struct Ui {
     bool longPress = false;
     bool longFired = false;
     bool requestKeyboard = false;
+    bool hovered = true;
+    int cursor = CursorArrow;
     float x = 0, y = 0, px = 0, py = 0, downX = 0, downY = 0;
     int taps = 1;
     double time = 0;
@@ -63,6 +67,7 @@ struct Ui {
     bool doubleClicked(const Rect& r) const { return clicked(r) && taps >= 2; }
     bool held(const Rect& r) const;
     bool pressedIn(const Rect& r) const;
+    bool hovering(const Rect& r) const { return hovered && r.contains(x, y); }
     bool pressedAway(const Rect& r) const { return pressed && !keyboardPress && !r.contains(x, y); }
     bool dragging(const Rect& r) const;
     bool longPressed(const Rect& r) const;

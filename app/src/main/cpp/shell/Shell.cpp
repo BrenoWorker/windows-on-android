@@ -106,6 +106,9 @@ void Shell::loadConfig() {
         if (k == "wallpaper") cfg_.wallpaper = atoi(v.c_str());
         if (k == "scale") cfg_.scalePct = std::max(50, std::min(200, atoi(v.c_str())));
         if (k == "taskbarLeft") cfg_.taskbarLeft = v == "1";
+        if (k == "cursor") cfg_.cursor = v == "1";
+        if (k == "cursorSize") cfg_.cursorSize = std::max(0, std::min(3, atoi(v.c_str())));
+        if (k == "cursorBlack") cfg_.cursorBlack = v == "1";
         if (k == "user" && !v.empty()) cfg_.user = v;
         if (k == "sounds") cfg_.sounds = v == "1";
         if (k == "volume") cfg_.volume = std::max(0.f, std::min(1.f, (float)atof(v.c_str())));
@@ -119,6 +122,9 @@ void Shell::saveConfig() {
     s += "wallpaper=" + std::to_string(cfg_.wallpaper) + "\n";
     s += "scale=" + std::to_string(cfg_.scalePct) + "\n";
     s += "taskbarLeft=" + std::string(cfg_.taskbarLeft ? "1" : "0") + "\n";
+    s += "cursor=" + std::string(cfg_.cursor ? "1" : "0") + "\n";
+    s += "cursorSize=" + std::to_string(cfg_.cursorSize) + "\n";
+    s += "cursorBlack=" + std::string(cfg_.cursorBlack ? "1" : "0") + "\n";
     s += "user=" + cfg_.user + "\n";
     s += "sounds=" + std::string(cfg_.sounds ? "1" : "0") + "\n";
     s += "volume=" + std::to_string(cfg_.volume) + "\n";
@@ -692,6 +698,7 @@ void Shell::processInput() {
         if (e.type == 1) {
             ui_.x = e.x;
             ui_.y = e.y;
+            cursorSeen_ = true;
             if (ui_.down && !ui_.dragged && std::hypot(ui_.x - ui_.downX, ui_.y - ui_.downY) > 9) ui_.dragged = true;
             queue_.pop_front();
             continue;
@@ -700,6 +707,7 @@ void Shell::processInput() {
         if (e.type == 0) {
             ui_.down = true;
             ui_.pressed = true;
+            cursorSeen_ = true;
             ui_.keyboardPress = kbOpen_ && keyboardRect().contains(e.x, e.y);
             ui_.x = ui_.px = ui_.downX = e.x;
             ui_.y = ui_.py = ui_.downY = e.y;
@@ -839,6 +847,8 @@ void Shell::frame(double t) {
     }
 
     for (auto& w : windows_) w->drawn = false;
+    ui_.cursor = CursorArrow;
+    hoverWin_ = state_ == State::Desktop ? windowAt(ui_.x, ui_.y) : nullptr;
     gfx_.begin({0, 0, 0, 1});
     switch (state_) {
         case State::Boot: drawBoot(); break;
@@ -857,6 +867,7 @@ void Shell::frame(double t) {
     if (night_) gfx_.rect(full, rgb(0xFF8A1E, 0.14f));
     if (brightness_ < 1) gfx_.rect(full, rgb(0x000000, (1 - brightness_) * 0.7f));
     gfx_.end();
+    syncCursor();
 
     for (auto& w : windows_)
         if (!w->drawn) {
@@ -1141,10 +1152,12 @@ void Shell::drawDesktop(bool interactive) {
     float W = gfx_.width(), H = gfx_.height();
     deskInteractive_ = interactive && state_ == State::Desktop;
     drawWallpaper({0, 0, W, H});
+    ui_.hovered = hoverWin_ == nullptr;
     drawDesktopIcons(interactive && cap_ == Owner::Desktop);
     std::vector<AppWindow*> order;
     for (auto& w : windows_) order.push_back(w.get());
     for (AppWindow* w : order) drawWindow(w, interactive && cap_ == Owner::Window && capWin_ == w);
+    ui_.hovered = true;
     drawTaskbar(interactive && cap_ == Owner::Taskbar);
     if (!interactive) return;
     startAnim_ = approach(startAnim_, startOpen_ ? 1.f : 0.f, ui_.dt / 0.16f);
@@ -1171,6 +1184,33 @@ void Shell::ensureVisible(AppWindow* w) {
     Rect wa = workArea();
     if (w->frame.h > wa.h) w->frame.h = std::max(w->minH, wa.h);
     if (w->frame.b() > wa.b()) w->frame.y = std::max(wa.y, wa.b() - w->frame.h);
+}
+
+AppWindow* Shell::windowAt(float x, float y) {
+    if (kbOpen_ && keyboardRect().contains(x, y)) return nullptr;
+    if (taskbarRect().contains(x, y)) return nullptr;
+    if ((startOpen_ && startRect().contains(x, y)) || (quickOpen_ && quickRect().contains(x, y)) ||
+        (calOpen_ && calendarRect().contains(x, y)) || (ctxOpen_ && contextRect().contains(x, y)))
+        return nullptr;
+    if (cap_ == Owner::Window && capWin_ && ui_.down) return capWin_;
+    for (auto it = windows_.rbegin(); it != windows_.rend(); ++it) {
+        AppWindow* w = it->get();
+        if (w->minimized || w->minimizing || w->closing) continue;
+        if (w->frame.contains(x, y)) return w;
+    }
+    return nullptr;
+}
+
+void Shell::syncCursor() {
+    if (!plat_.sys) return;
+    bool vis = cfg_.cursor && state_ == State::Desktop && cursorSeen_;
+    float s = gfx_.scale();
+    std::string msg = std::string(vis ? "1" : "0") + " " + std::to_string((int)std::lround(ui_.x * s)) + " " +
+                      std::to_string((int)std::lround(ui_.y * s)) + " " + std::to_string(ui_.cursor) + " " +
+                      std::to_string(cfg_.cursorSize) + " " + (cfg_.cursorBlack ? "1" : "0");
+    if (msg == cursorMsg_) return;
+    cursorMsg_ = msg;
+    plat_.sys("cursor", msg);
 }
 
 void Shell::drawDesktopIcons(bool cap) {
@@ -1286,6 +1326,12 @@ void Shell::drawWindow(AppWindow* w, bool cap) {
     Rect wa = workArea();
     Ui& ui = ui_;
     ui.active = interactive;
+    ui.hovered = hoverWin_ == w;
+    if (w->resizable && !w->maximized) {
+        Rect corner{w->frame.r() - 22, w->frame.b() - 22, 22, 22};
+        if ((ui.hovered && corner.contains(ui.x, ui.y)) || (interactive && capPart_ == Part::Resize && ui.down))
+            ui.cursor = CursorResizeNWSE;
+    }
 
     if (interactive && capPart_ == Part::Title && ui.down && ui.dragged) {
         if (w->maximized || w->snapped) {

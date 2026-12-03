@@ -391,6 +391,15 @@ void drawIcon(Gfx& g, IconId id, const Rect& r, Color c, float battery) {
             g.arc(X(6.5f), Y(5.5f), 1.6f * u, -kPi, 0, t * u, c);
             g.arc(X(11), Y(9.5f), 1.6f * u, -kPi / 2, kPi / 2, t * u, c);
             break;
+        case IcGlyphCursor:
+            L(4, 1.5f, 4, 13, t, c);
+            L(4, 13, 6.8f, 10.4f, t, c);
+            L(6.8f, 10.4f, 9, 14.5f, t, c);
+            L(9, 14.5f, 10.8f, 13.6f, t, c);
+            L(10.8f, 13.6f, 8.7f, 9.6f, t, c);
+            L(8.7f, 9.6f, 12, 9.6f, t, c);
+            L(12, 9.6f, 4, 1.5f, t, c);
+            break;
         case IcGlyphMonitor:
             g.stroke(R(1.5f, 2.5f, 13, 8.5f), c, 1.0f * u, t * u);
             L(8, 11, 8, 13.5f, t, c);
