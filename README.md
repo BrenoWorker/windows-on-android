@@ -162,6 +162,7 @@ The Terminal has a **Debian (Linux)** profile, like WSL in Windows Terminal. It 
 - A key bar with Esc, Tab, sticky Ctrl and Alt, arrows, ^C, Paste and the keyboard. Hardware keyboards send Ctrl+letter
 - Tap a link to open it in your browser (also used by `xdg-open`), long press a line to copy it or the link in it
 - Your `C:` drive is at `/mnt/c`
+- `pkg` works like in Termux, on top of apt: `pkg install git python nodejs`, `pkg search`, `pkg upgrade`, `pkg uninstall`, `pkg list-installed`, `pkg files`, `pkg show` (and the short forms `i`, `se`, `ug`, `un`...). It refreshes the package lists on its own when they're old, maps Termux names like `python`, `nodejs` and `openssh` to their Debian packages, and typing an unknown command suggests `pkg install`. In PowerShell, `pkg`, `apt` and `apt-get` open the Linux tab and run there
 
 **Claude Code**: type `claude` (in the Linux tab or in PowerShell). The first time it offers to install it: it installs `curl`, `git` and `ripgrep` with apt and runs the official installer (`curl -fsSL https://claude.ai/install.sh | bash`), falling back to `npm install -g @anthropic-ai/claude-code` if the native build doesn't run. To sign in, tap the link Claude Code shows, sign in in your browser, then use **Paste** to send the code back. `claude-install` reinstalls or updates it.
 

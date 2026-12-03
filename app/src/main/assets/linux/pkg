@@ -1,0 +1,189 @@
+#!/bin/bash
+set -o pipefail
+
+export DEBIAN_FRONTEND=${DEBIAN_FRONTEND:-readline}
+LISTS=/var/lib/apt/lists
+STAMP=/var/lib/apt/.windroid-pkg-updated
+MAX_AGE=21600
+
+yes_flag=()
+args=()
+for a in "$@"; do
+    case "$a" in
+        -y|--yes|--assume-yes) yes_flag=(-y) ;;
+        *) args+=("$a") ;;
+    esac
+done
+set -- "${args[@]}"
+
+info() { printf '\033[1;36m==>\033[0m %s\n' "$*"; }
+fail() { printf '\033[1;31mpkg:\033[0m %s\n' "$*" >&2; exit 1; }
+
+usage() {
+    cat <<'EOF'
+Usage: pkg command [arguments]
+
+A tool for managing packages in the WinDroid Linux environment (Debian).
+Works like pkg in Termux, using apt underneath.
+
+Commands:
+  autoclean            Remove outdated .deb files from the cache
+  clean                Remove all .deb files from the cache
+  autoremove           Remove packages that are no longer needed
+  files <packages>     Show the files installed by packages
+  install <packages>   Install packages
+  list-all             List all packages in the repositories
+  list-installed       List installed packages
+  reinstall <packages> Reinstall packages
+  search <query>       Search packages by name or description
+  show <packages>      Show information about packages
+  uninstall <packages> Remove packages
+  update               Update the package lists
+  upgrade              Upgrade all installed packages
+
+Options:
+  -y, --yes            Answer yes to all questions
+
+Short forms: i, in, add, un, rm, remove, up, ug, se, sh, f, li, la, cl, ac
+EOF
+}
+
+need_root() {
+    if [ "$(id -u)" != "0" ]; then
+        if command -v sudo >/dev/null 2>&1; then
+            exec sudo pkg "$@"
+        fi
+        fail "this command needs root"
+    fi
+}
+
+lists_stale() {
+    local newest
+    newest=$(find "$LISTS" -maxdepth 1 -name '*Packages*' -type f 2>/dev/null | head -n 1)
+    [ -z "$newest" ] && return 0
+    [ ! -f "$STAMP" ] && return 0
+    local age=$(( $(date +%s) - $(stat -c %Y "$STAMP" 2>/dev/null || echo 0) ))
+    [ "$age" -gt "$MAX_AGE" ]
+}
+
+do_update() {
+    info "Updating package lists"
+    apt-get update || fail "couldn't update the package lists, check your internet connection"
+    mkdir -p "$(dirname "$STAMP")"
+    touch "$STAMP"
+}
+
+refresh() {
+    if lists_stale; then
+        do_update
+    fi
+}
+
+translate() {
+    local out=()
+    for p in "$@"; do
+        case "$p" in
+            python) out+=(python3 python3-venv) ;;
+            python-pip|pip) out+=(python3-pip) ;;
+            python2) out+=(python2) ;;
+            nodejs|nodejs-lts|node) out+=(nodejs npm) ;;
+            openssh) out+=(openssh-client openssh-server) ;;
+            golang|go) out+=(golang) ;;
+            rust) out+=(rustc cargo) ;;
+            openjdk-17|openjdk-21|java) out+=(default-jdk) ;;
+            termux-*|proot|proot-distro|x11-repo|root-repo|tur-repo)
+                printf '\033[1;33mpkg:\033[0m %s is Termux-only, skipping it\n' "$p" >&2 ;;
+            *) out+=("$p") ;;
+        esac
+    done
+    printf '%s\n' "${out[@]}"
+}
+
+cmd="$1"
+[ -n "$cmd" ] && shift
+
+case "$cmd" in
+    ""|help|-h|--help)
+        usage
+        ;;
+    install|i|in|add)
+        [ $# -eq 0 ] && fail "tell me what to install, for example: pkg install git"
+        need_root install "$@"
+        refresh
+        mapfile -t pkgs < <(translate "$@")
+        [ ${#pkgs[@]} -eq 0 ] && exit 0
+        info "Installing ${pkgs[*]}"
+        if ! apt-get install "${yes_flag[@]}" --no-install-recommends "${pkgs[@]}"; then
+            do_update
+            apt-get install "${yes_flag[@]}" --no-install-recommends "${pkgs[@]}" || fail "couldn't install ${pkgs[*]}. Try: pkg search ${1}"
+        fi
+        ;;
+    reinstall)
+        [ $# -eq 0 ] && fail "tell me what to reinstall"
+        need_root reinstall "$@"
+        refresh
+        mapfile -t pkgs < <(translate "$@")
+        apt-get install --reinstall "${yes_flag[@]}" "${pkgs[@]}"
+        ;;
+    uninstall|un|rm|remove)
+        [ $# -eq 0 ] && fail "tell me what to uninstall"
+        need_root uninstall "$@"
+        mapfile -t pkgs < <(translate "$@")
+        apt-get remove "${yes_flag[@]}" "${pkgs[@]}"
+        ;;
+    update|up)
+        need_root update
+        do_update
+        ;;
+    upgrade|ug)
+        need_root upgrade
+        do_update
+        info "Upgrading installed packages"
+        apt-get full-upgrade "${yes_flag[@]}"
+        ;;
+    search|se)
+        [ $# -eq 0 ] && fail "tell me what to search for"
+        refresh
+        apt-cache search "$@" | sort | while IFS= read -r line; do
+            name=${line%% - *}
+            desc=${line#* - }
+            printf '\033[1;32m%s\033[0m - %s\n' "$name" "$desc"
+        done
+        ;;
+    show|sh)
+        [ $# -eq 0 ] && fail "tell me which package to show"
+        refresh
+        mapfile -t pkgs < <(translate "$@")
+        apt-cache show --no-all-versions "${pkgs[@]}"
+        ;;
+    files|f)
+        [ $# -eq 0 ] && fail "tell me which package"
+        for p in "$@"; do
+            dpkg -L "$p" || fail "$p isn't installed"
+        done
+        ;;
+    list-installed|list-i|li)
+        dpkg-query -W -f='${binary:Package}/${Version}\n' | sort
+        ;;
+    list-all|list-a|la)
+        refresh
+        apt-cache pkgnames | sort
+        ;;
+    clean|cl)
+        need_root clean
+        apt-get clean
+        ;;
+    autoclean|ac)
+        need_root autoclean
+        apt-get autoclean
+        ;;
+    autoremove|ar)
+        need_root autoremove
+        apt-get autoremove "${yes_flag[@]}"
+        ;;
+    *)
+        printf '\033[1;31mpkg:\033[0m unknown command: %s\n\n' "$cmd" >&2
+        usage
+        exit 1
+        ;;
+esac

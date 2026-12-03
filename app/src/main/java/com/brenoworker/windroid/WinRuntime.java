@@ -568,6 +568,11 @@ final class WinRuntime {
             + "  PS1='\\[\\e[1;32m\\]\\u@debian\\[\\e[0m\\]:\\[\\e[1;34m\\]\\w\\[\\e[0m\\]\\$ '\n"
             + "  alias ls='ls --color=auto'\n"
             + "  alias grep='grep --color=auto'\n"
+            + "  command_not_found_handle() {\n"
+            + "    printf 'bash: %s: command not found\\n' \"$1\" >&2\n"
+            + "    printf 'Install it with: \\033[1mpkg install %s\\033[0m  (or find it with: pkg search %s)\\n' \"$1\" \"$1\" >&2\n"
+            + "    return 127\n"
+            + "  }\n"
             + "fi\n";
 
     private static final String LINUX_OPEN = "#!/bin/sh\n"
@@ -618,6 +623,16 @@ final class WinRuntime {
             + "/usr/bin/claude --version\n"
             + "printf '\\033[1;32mClaude Code is installed.\\033[0m Run: claude\\n'\n";
 
+    private String asset(String name) throws IOException {
+        try (InputStream in = context.getAssets().open(name)) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            return new String(out.toByteArray(), StandardCharsets.UTF_8);
+        }
+    }
+
     private void writeExecutable(File f, String text) throws IOException {
         File dir = f.getParentFile();
         if (dir != null) dir.mkdirs();
@@ -657,6 +672,7 @@ final class WinRuntime {
         writeExecutable(new File(bin, "sensible-browser"), LINUX_OPEN);
         writeExecutable(new File(bin, "claude"), CLAUDE_WRAPPER);
         writeExecutable(new File(bin, "claude-install"), CLAUDE_INSTALL);
+        writeExecutable(new File(bin, "pkg"), asset("linux/pkg"));
         new File(rootfs, "root/.local/bin").mkdirs();
     }
 

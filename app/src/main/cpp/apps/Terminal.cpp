@@ -498,7 +498,7 @@ private:
         if (!s.started) {
             std::string banner =
                 "\x1b[1;38;2;215;10;83mDebian GNU/Linux\x1b[0m on WinDroid \x1b[90m(arm64, proot)\x1b[0m\r\n"
-                "\x1b[90mYour C: drive is at\x1b[0m /mnt/c\x1b[90m. Install packages with\x1b[0m apt install <name>\r\n"
+                "\x1b[90mYour C: drive is at\x1b[0m /mnt/c\x1b[90m. Install packages with\x1b[0m pkg install <name>\r\n"
                 "Type \x1b[1;33mclaude\x1b[0m to install and start \x1b[38;2;217;119;87mClaude Code\x1b[0m.\r\n\r\n";
             s.vt->feed(banner.data(), banner.size());
             s.started = true;
@@ -1144,6 +1144,7 @@ private:
             {"powershell / cmd", "Open a new tab with that shell"},
             {"wsl / bash / debian", "Open a Debian Linux tab (wsl --install installs it)"},
             {"claude", "Install and start Claude Code in the Linux tab"},
+            {"pkg install <name>", "Install Linux packages, like Termux (pkg help)"},
             {"shutdown /s /r /l", "Shut down, restart or lock WinDroid"},
             {"exit", "Close the tab"},
         };
@@ -1423,7 +1424,7 @@ private:
         } else if (c == "powershell" || c == "pwsh" || c == "powershell.exe" || c == "pwsh.exe") {
             addTab(ProfilePowerShell, s.cwd, *sh);
         } else if (c == "wsl" || c == "wsl.exe" || c == "bash" || c == "bash.exe" || c == "debian" || c == "linux" ||
-                   c == "claude" || c == "claude.exe") {
+                   c == "claude" || c == "claude.exe" || c == "pkg" || c == "apt" || c == "apt-get") {
             std::string sub = toLower(arg1(a));
             if ((c == "wsl" || c == "wsl.exe") && (sub == "--install" || sub == "-i" || hasFlag(a, "--install"))) {
                 std::string st = sh->sys("rt.status");
@@ -1441,8 +1442,8 @@ private:
                 if (on) say(s, "* Debian    Ready");
             } else {
                 std::string run;
-                if (c == "claude" || c == "claude.exe") {
-                    run = "claude";
+                if (c == "claude" || c == "claude.exe" || c == "pkg" || c == "apt" || c == "apt-get") {
+                    run = c == "claude.exe" ? "claude" : c;
                     if (!restText.empty()) run += " " + restText;
                 } else if (!restText.empty() && restText != "~") {
                     run = restText;
