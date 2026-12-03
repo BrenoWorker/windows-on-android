@@ -28,6 +28,7 @@ public:
         if (arg == "accounts") page_ = 4;
         if (arg == "time") page_ = 5;
         if (arg == "about") page_ = 6;
+        if (arg == "storage" || arg == "temp" || arg == "cache") page_ = 7;
     }
 
     bool wantsText() const override { return findFocus_; }
@@ -42,7 +43,8 @@ public:
         drawNav(ui, nav, compact);
         Rect content{c.x + navW, c.y, c.w - navW, c.h};
 
-        const char* titles[] = {"System", "Bluetooth & devices", "Personalization", "Apps", "Accounts", "Time & language", "About"};
+        const char* titles[] = {"System", "Bluetooth & devices", "Personalization", "Apps", "Accounts", "Time & language", "About",
+                                "Temporary files"};
         if (ui.dragging(content)) scroll_ -= ui.dy();
         if (page_ != lastPage_) {
             scroll_ = 0;
@@ -52,7 +54,13 @@ public:
         g.pushClip(content);
         float x = content.x + 24, y = content.y + 14 - scroll_;
         float w = content.w - 48;
-        g.textBold(x, y, 24, titles[page_], th.text);
+        if (page_ == 7) {
+            if (toolButton(ui, {x - 6, y + 2, 34, 34}, IcGlyphBack, "", false)) page_ = 0;
+            g.text(x + 36, y + 2, 12, "System  >  Storage", th.textDim);
+            g.textBold(x + 36, y + 16, 22, titles[page_], th.text);
+        } else {
+            g.textBold(x, y, 24, titles[page_], th.text);
+        }
         y += 50;
         float top = y;
         switch (page_) {
@@ -63,6 +71,7 @@ public:
             case 4: y = pageAccounts(ui, x, y, w); break;
             case 5: y = pageTime(ui, x, y, w); break;
             case 6: y = pageAbout(ui, x, y, w); break;
+            case 7: y = pageTemp(ui, x, y, w); break;
         }
         contentH_ = y - top + 70;
         g.popClip();
@@ -125,7 +134,7 @@ private:
         for (int i = 0; i < 7; i++) {
             if (!q.empty() && !matches(labels[i], q)) continue;
             Rect ir{r.x + 6, y, r.w - 12, 42};
-            bool sel = page_ == i;
+            bool sel = page_ == i || (page_ == 7 && i == 0);
             if (sel) g.rect(ir, th.press, 5);
             if (ui.held(ir)) g.rect(ir, th.press, 5);
             if (sel) g.rect({ir.x, ir.cy() - 8, 3, 16}, th.accent, 1.5f);
@@ -225,6 +234,13 @@ private:
         }
         g.text(x + 60, y + 74, 11, "WinDroid files: " + fs::formatSize(cachedSize_), th.textDim);
         y += 100;
+        pollCache(ui, false);
+        Rect tr{x, y, w, 64};
+        y = row(ui, x, y, w, IcGlyphTrash, "Temporary files",
+                ci_.valid ? fs::formatSize(tempTotal()) + " of web cache, browser data and cookies" : "Web cache, browser data and cookies");
+        if (ui.held(tr)) g.rect(tr, alpha(th.text, 0.05f), 6);
+        drawIcon(g, IcGlyphChevronRight, {x + w - 32, tr.y + 25, 14, 14}, th.textDim);
+        if (ui.clicked(tr)) page_ = 7;
         return y;
     }
 
@@ -613,6 +629,408 @@ private:
             shell->saveConfig();
         }
         return y;
+    }
+
+    struct CacheSite {
+        std::string host;
+        long long bytes = 0;
+        int count = 0;
+        long long ago = 0;
+    };
+    struct CacheKind {
+        std::string id;
+        long long bytes = 0;
+        int count = 0;
+    };
+    struct CacheInfo {
+        bool valid = false;
+        bool enabled = true;
+        int mode = 0;
+        int limitMb = 256;
+        bool online = true;
+        bool ready = false;
+        long long bytes = 0;
+        long long entries = 0;
+        long long hits = 0, misses = 0, revalidated = 0, fallback = 0, saved = 0;
+        long long engine = -1, site = -1, memHits = 0, memBytes = 0;
+        std::vector<CacheKind> kinds;
+        std::vector<CacheSite> sites;
+    };
+    CacheInfo ci_;
+    double cachePoll_ = -10;
+    bool selWeb_ = true, selEngine_ = true, selSite_ = false;
+    bool sitesAll_ = false;
+    std::string armed_;
+    double armedT_ = -10;
+    double doneT_ = -10;
+    std::string doneMsg_;
+
+    static long long toLL(const std::string& s) { return atoll(s.c_str()); }
+
+    long long tempTotal() const {
+        return ci_.bytes + std::max(0LL, ci_.engine) + std::max(0LL, ci_.site);
+    }
+
+    void pollCache(Ui& ui, bool fast) {
+        if (ui.time - cachePoll_ < (fast ? 0.8 : 3.0)) return;
+        cachePoll_ = ui.time;
+        std::string out = shell->sys("cache.stats");
+        if (out.empty()) return;
+        CacheInfo n;
+        for (auto& line : split(out, '\n')) {
+            auto f = split(line, '\t');
+            if (f.empty()) continue;
+            if (f[0] == "S" && f.size() >= 18) {
+                n.valid = true;
+                n.enabled = f[1] == "1";
+                n.mode = atoi(f[2].c_str());
+                n.limitMb = atoi(f[3].c_str());
+                n.online = f[4] == "1";
+                n.ready = f[5] == "1";
+                n.bytes = toLL(f[6]);
+                n.entries = toLL(f[7]);
+                n.hits = toLL(f[8]);
+                n.misses = toLL(f[9]);
+                n.revalidated = toLL(f[10]);
+                n.fallback = toLL(f[11]);
+                n.saved = toLL(f[12]);
+                n.engine = toLL(f[13]);
+                n.site = toLL(f[14]);
+                n.memHits = toLL(f[15]);
+                n.memBytes = toLL(f[16]);
+            } else if (f[0] == "K" && f.size() >= 4) {
+                n.kinds.push_back({f[1], toLL(f[2]), atoi(f[3].c_str())});
+            } else if (f[0] == "H" && f.size() >= 5) {
+                CacheSite site;
+                site.host = f[1].empty() ? "(unknown)" : f[1];
+                site.bytes = toLL(f[2]);
+                site.count = atoi(f[3].c_str());
+                site.ago = toLL(f[4]);
+                n.sites.push_back(site);
+            }
+        }
+        if (n.valid) ci_ = n;
+    }
+
+    void refreshSoon() { cachePoll_ = -10; }
+
+    static std::string kindLabel(const std::string& k) {
+        if (k == "image") return "Images";
+        if (k == "script") return "Scripts";
+        if (k == "style") return "Style sheets";
+        if (k == "font") return "Fonts";
+        if (k == "media") return "Audio";
+        return "Game and app data";
+    }
+
+    static IconId kindIconOf(const std::string& k) {
+        if (k == "image") return IcImage;
+        if (k == "script") return IcTerminal;
+        if (k == "style") return IcGlyphBrush;
+        if (k == "font") return IcGlyphKeyboard;
+        if (k == "media") return IcGlyphVolume;
+        return IcGlyphGamepad;
+    }
+
+    static Color kindColor(const std::string& k, const Theme& th) {
+        if (k == "image") return th.accent;
+        if (k == "script") return rgb(0xCA5010);
+        if (k == "style") return rgb(0x8764B8);
+        if (k == "font") return rgb(0x038387);
+        if (k == "media") return rgb(0xE3008C);
+        return rgb(0x107C10);
+    }
+
+    static std::string ago(long long s) {
+        if (s < 60) return "just now";
+        if (s < 3600) return std::to_string(s / 60) + " min ago";
+        if (s < 86400) return std::to_string(s / 3600) + " h ago";
+        return std::to_string(s / 86400) + " days ago";
+    }
+
+    bool checkbox(Ui& ui, const Rect& r, bool& v) {
+        Gfx& g = *ui.g;
+        const Theme& th = *ui.th;
+        Rect b{r.x, r.cy() - 10, 20, 20};
+        bool c = ui.clicked(r);
+        if (c) v = !v;
+        if (v) {
+            g.rect(b, ui.held(r) ? darken(th.accent, 0.15f) : th.accent, 4);
+            g.line(b.x + 5, b.cy() + 0.5f, b.x + 8.5f, b.cy() + 4, 1.8f, th.accentText);
+            g.line(b.x + 8.5f, b.cy() + 4, b.x + 15, b.cy() - 4, 1.8f, th.accentText);
+        } else {
+            g.rect(b, th.dark ? rgb(0x2A2A2A) : rgb(0xFFFFFF), 4);
+            g.stroke(b, th.textDim, 4, 1);
+        }
+        return c;
+    }
+
+    float statTile(Gfx& g, const Theme& th, const Rect& r, const std::string& value, const std::string& label) {
+        g.rect(r, th.dark ? rgb(0x323232) : rgb(0xF6F6F6), 6);
+        g.textBold(r.x + 14, r.y + 12, 18, g.ellipsize(18, value, r.w - 24), th.text);
+        g.text(r.x + 14, r.y + 42, 11.5f, g.ellipsize(11.5f, label, r.w - 24), th.textDim);
+        return r.b();
+    }
+
+    float pageTemp(Ui& ui, float x, float y, float w) {
+        Gfx& g = *ui.g;
+        const Theme& th = *ui.th;
+        pollCache(ui, true);
+        const CacheInfo& c = ci_;
+        long long engine = std::max(0LL, c.engine), site = std::max(0LL, c.site);
+        long long all = c.bytes + engine + site;
+        Color cWeb = th.accent, cEngine = rgb(0x8764B8), cSite = rgb(0xCA5010);
+        Color track = th.dark ? rgb(0x3A3A3A) : rgb(0xE6E6E6);
+
+        card(g, th, {x, y, w, 132});
+        drawIcon(g, IcGlyphTrash, {x + 18, y + 18, 28, 28}, th.text);
+        g.textBold(x + 60, y + 14, 22, c.valid ? fs::formatSize(all) : "Calculating...", th.text);
+        g.text(x + 60, y + 44, 11.5f, "Temporary files used by the Browser and websites", th.textDim);
+        Rect bar{x + 20, y + 72, w - 40, 10};
+        g.rect(bar, track, 5);
+        if (all > 0) {
+            float bx = bar.x;
+            long long parts[] = {c.bytes, engine, site};
+            Color cols[] = {cWeb, cEngine, cSite};
+            for (int i = 0; i < 3; i++) {
+                float pw = bar.w * (float)parts[i] / (float)all;
+                if (pw < 0.5f) continue;
+                g.rect({bx, bar.y, pw, bar.h}, cols[i], i == 0 || bx + pw >= bar.r() - 0.5f ? 5 : 0);
+                bx += pw;
+            }
+        }
+        const char* legend[] = {"Smart web cache", "Browser engine cache", "Cookies and site data"};
+        long long legendV[] = {c.bytes, c.engine, c.site};
+        Color legendC[] = {cWeb, cEngine, cSite};
+        float lx = x + 20, ly = y + 96;
+        for (int i = 0; i < 3; i++) {
+            std::string t = std::string(legend[i]) + "  " + (legendV[i] < 0 ? "..." : fs::formatSize(legendV[i]));
+            float tw = g.textWidth(11.5f, t) + 30;
+            if (lx + tw > x + w - 10 && lx > x + 20) {
+                lx = x + 20;
+                ly += 18;
+            }
+            g.circle(lx + 5, ly + 8, 5, legendC[i]);
+            g.text(lx + 16, ly, 11.5f, t, th.textDim);
+            lx += tw;
+        }
+        y += 140 + std::max(0.f, ly - (y + 96));
+        if (!c.online || c.mode == 2) {
+            card(g, th, {x, y, w, 48});
+            g.rect({x, y + 8, 3, 32}, rgb(0xCA5010), 1.5f);
+            drawIcon(g, IcGlyphWifi, {x + 18, y + 14, 20, 20}, th.text);
+            g.textIn({x + 54, y, w - 70, 48}, 12.5f,
+                     c.mode == 2 ? "Offline mode is on: pages only load from saved copies" : "You're offline: saved copies of pages and files are being used",
+                     th.text);
+            y += 56;
+        }
+
+        y += 10;
+        g.textBold(x, y, 13, "Smart web cache", th.text);
+        y += 26;
+        float ty = y;
+        y = row(ui, x, y, w, IcBrowser, "Smart web cache",
+                "Keep images, scripts, fonts, audio and game files so pages load faster and work offline");
+        bool en = c.enabled;
+        if (ui.toggle({x + w - 64, ty + 22, 48, 20}, en)) {
+            ci_.enabled = en;
+            shell->sys("cache.enable", en ? "1" : "0");
+            refreshSoon();
+        }
+        g.text(x + w - 104, ty + 23, 12, en ? "On" : "Off", th.text);
+
+        int limits[] = {64, 128, 256, 512, 1024};
+        const char* limitL[] = {"64 MB", "128 MB", "256 MB", "512 MB", "1 GB"};
+        bool narrow = w < 560;
+        float bw = narrow ? 54 : 66;
+        float lh = narrow ? 104 : 72;
+        ty = y;
+        y = row(ui, x, y, w, IcDrive, "Maximum size", "Oldest files are removed first when the cache is full", lh);
+        float bx = x + w - 5 * (bw + 6) - 10;
+        float by = narrow ? ty + 62 : ty + 20;
+        if (narrow) bx = x + 54;
+        for (int i = 0; i < 5; i++) {
+            Rect b{bx + i * (bw + 6), by, bw, 30};
+            if (ui.button(b, limitL[i], c.limitMb == limits[i])) {
+                ci_.limitMb = limits[i];
+                shell->sys("cache.limit", std::to_string(limits[i]));
+                refreshSoon();
+            }
+        }
+        if (c.limitMb > 0) {
+            float used = std::min(1.f, (float)c.bytes / (float)(c.limitMb * 1024LL * 1024LL));
+            Rect ub{x + 54, ty + lh - 12, std::min(w * 0.45f, 220.f), 4};
+            if (!narrow) {
+                g.rect(ub, track, 2);
+                g.rect({ub.x, ub.y, ub.w * used, ub.h}, th.accent, 2);
+            }
+        }
+
+        const char* modeL[] = {"Normal", "Prefer saved", "Offline"};
+        const char* modeD[] = {"Check websites for updates and save new files",
+                               "Use saved copies first, even if they're old (saves data)",
+                               "Never use the network: only saved pages and files load"};
+        int md = std::max(0, std::min(2, c.mode));
+        float mbw = narrow ? 86 : 100;
+        lh = narrow ? 104 : 72;
+        ty = y;
+        y = row(ui, x, y, w, IcGlyphGlobe, "Loading mode", modeD[md], lh);
+        bx = narrow ? x + 54 : x + w - 3 * (mbw + 6) - 10;
+        by = narrow ? ty + 62 : ty + 20;
+        for (int i = 0; i < 3; i++) {
+            if (ui.button({bx + i * (mbw + 6), by, mbw, 30}, modeL[i], md == i)) {
+                ci_.mode = i;
+                shell->sys("cache.mode", std::to_string(i));
+                refreshSoon();
+            }
+        }
+
+        y += 14;
+        g.textBold(x, y, 13, "Performance", th.text);
+        y += 26;
+        long long served = c.hits + c.revalidated + c.fallback;
+        long long req = served + c.misses;
+        int rate = req > 0 ? (int)(served * 100 / req) : 0;
+        std::string tiles[4][2] = {
+            {std::to_string(rate) + "%", "Hit rate"},
+            {std::to_string(served), "Loaded from cache"},
+            {fs::formatSize(c.saved), "Data saved"},
+            {std::to_string(c.entries) + " files", fs::formatSize(c.memBytes) + " in fast memory"},
+        };
+        int cols = w < 520 ? 2 : 4;
+        int rowsN = 4 / cols;
+        float tw = (w - 32 - (cols - 1) * 8) / cols;
+        float ch = rowsN * 70.f + (rowsN - 1) * 8 + 32 + 36;
+        card(g, th, {x, y, w, ch});
+        for (int i = 0; i < 4; i++) {
+            int cx = i % cols, cy = i / cols;
+            statTile(g, th, {x + 16 + cx * (tw + 8), y + 16 + cy * 78.f, tw, 70}, tiles[i][0], tiles[i][1]);
+        }
+        float sy = y + 16 + rowsN * 78.f;
+        std::string detail = std::to_string(c.hits) + " fresh  ·  " + std::to_string(c.revalidated) + " checked  ·  " +
+                             std::to_string(c.fallback) + " offline  ·  " + std::to_string(c.misses) + " downloaded";
+        g.text(x + 18, sy + 6, 11.5f, g.ellipsize(11.5f, detail, w - 140), th.textDim);
+        if (ui.flatButton({x + w - 110, sy, 94, 28}, "Reset", 12)) {
+            shell->sys("cache.resetstats");
+            refreshSoon();
+        }
+        y += ch + 14;
+
+        g.textBold(x, y, 13, "What's saved", th.text);
+        y += 26;
+        long long maxKind = 1;
+        for (auto& k : c.kinds) maxKind = std::max(maxKind, k.bytes);
+        float kh = c.kinds.size() * 52.f + 12;
+        card(g, th, {x, y, w, kh});
+        for (size_t i = 0; i < c.kinds.size(); i++) {
+            const CacheKind& k = c.kinds[i];
+            float ry = y + 6 + i * 52.f;
+            drawIcon(g, kindIconOf(k.id), {x + 18, ry + 15, 20, 20}, th.text);
+            g.text(x + 54, ry + 8, 13, kindLabel(k.id), th.text);
+            g.text(x + 54, ry + 28, 11, std::to_string(k.count) + (k.count == 1 ? " file" : " files"), th.textDim);
+            float barX = x + std::min(220.f, w * 0.38f), barW = w - (barX - x) - 170;
+            if (barW > 30) {
+                g.rect({barX, ry + 23, barW, 6}, track, 3);
+                g.rect({barX, ry + 23, barW * (float)k.bytes / (float)maxKind, 6}, kindColor(k.id, th), 3);
+            }
+            g.textIn({x + w - 160, ry, 100, 52}, 12, fs::formatSize(k.bytes), th.text, AlignRight);
+            std::string key = "kind:" + k.id;
+            bool armed = armed_ == key && ui.time - armedT_ < 3;
+            if (k.count > 0 && toolButton(ui, {x + w - 50, ry + 9, 34, 34}, IcGlyphTrash, "", false, armed)) {
+                if (armed) {
+                    shell->sys("cache.clearkind", k.id);
+                    armed_.clear();
+                    refreshSoon();
+                } else {
+                    armed_ = key;
+                    armedT_ = ui.time;
+                }
+            }
+            if (i + 1 < c.kinds.size()) g.rect({x + 54, ry + 51, w - 70, 1}, th.dark ? rgb(0x1D1D1D) : rgb(0xEDEDED));
+        }
+        y += kh + 14;
+
+        g.textBold(x, y, 13, "Remove temporary files", th.text);
+        y += 26;
+        struct Pick {
+            bool* v;
+            const char* name;
+            const char* desc;
+            long long size;
+            Color col;
+        } picks[] = {
+            {&selWeb_, "Smart web cache", "Saved images, scripts, fonts, audio and game files", c.bytes, cWeb},
+            {&selEngine_, "Browser engine cache", "Pages and files cached by the Chromium engine", c.engine, cEngine},
+            {&selSite_, "Cookies and site data", "Signs you out of websites and erases saved game progress", c.site, cSite},
+        };
+        float ph = 3 * 60.f + 64;
+        card(g, th, {x, y, w, ph});
+        long long chosen = 0;
+        for (int i = 0; i < 3; i++) {
+            float ry = y + 6 + i * 60.f;
+            Rect hit{x + 6, ry, w - 12, 56};
+            if (ui.held(hit)) g.rect(hit, th.press, 5);
+            checkbox(ui, {x + 16, ry, w - 28, 56}, *picks[i].v);
+            g.circle(x + 58, ry + 17, 4, picks[i].col);
+            g.text(x + 70, ry + 9, 13, picks[i].name, th.text);
+            g.text(x + 54, ry + 30, 11, g.ellipsize(11, picks[i].desc, w - 200), th.textDim);
+            g.textIn({x + w - 130, ry, 110, 56}, 12, picks[i].size < 0 ? "..." : fs::formatSize(picks[i].size), th.text, AlignRight);
+            if (*picks[i].v) chosen += std::max(0LL, picks[i].size);
+        }
+        float rby = y + 6 + 3 * 60.f + 10;
+        bool any = selWeb_ || selEngine_ || selSite_;
+        std::string label = any ? "Remove files (" + fs::formatSize(chosen) + ")" : "Remove files";
+        float rbw = g.textWidth(13, label) + 32;
+        if (ui.button({x + 16, rby, rbw, 34}, label, true, any)) {
+            if (selWeb_) shell->sys("cache.clear");
+            if (selEngine_) shell->sys("cache.clearengine");
+            if (selSite_) shell->sys("cache.clearsitedata");
+            doneMsg_ = fs::formatSize(chosen) + " removed";
+            doneT_ = ui.time;
+            refreshSoon();
+            shell->playSound("notify");
+        }
+        if (ui.time - doneT_ < 4) g.textIn({x + 28 + rbw, rby, w - rbw - 44, 34}, 12, doneMsg_, th.textDim);
+        y += ph + 14;
+
+        g.textBold(x, y, 13, "Sites using the cache", th.text);
+        y += 26;
+        if (c.sites.empty()) {
+            card(g, th, {x, y, w, 56});
+            g.textIn({x + 18, y, w - 36, 56}, 12.5f, c.ready ? "No websites have saved files yet" : "Loading the cache...", th.textDim);
+            return y + 60;
+        }
+        size_t shown = sitesAll_ ? c.sites.size() : std::min<size_t>(8, c.sites.size());
+        bool more = c.sites.size() > 8;
+        float sh = shown * 56.f + 12 + (more ? 40 : 0);
+        card(g, th, {x, y, w, sh});
+        for (size_t i = 0; i < shown; i++) {
+            const CacheSite& s = c.sites[i];
+            float ry = y + 6 + i * 56.f;
+            drawIcon(g, IcGlyphGlobe, {x + 18, ry + 18, 20, 20}, th.text);
+            g.text(x + 54, ry + 10, 13, g.ellipsize(13, s.host, w - 230), th.text);
+            g.text(x + 54, ry + 30, 11, std::to_string(s.count) + (s.count == 1 ? " file" : " files") + "  ·  used " + ago(s.ago),
+                   th.textDim);
+            g.textIn({x + w - 160, ry, 100, 56}, 12, fs::formatSize(s.bytes), th.text, AlignRight);
+            std::string key = "site:" + s.host;
+            bool armed = armed_ == key && ui.time - armedT_ < 3;
+            if (toolButton(ui, {x + w - 50, ry + 11, 34, 34}, IcGlyphTrash, "", false, armed)) {
+                if (armed) {
+                    shell->sys("cache.clearsite", s.host);
+                    armed_.clear();
+                    refreshSoon();
+                } else {
+                    armed_ = key;
+                    armedT_ = ui.time;
+                }
+            }
+            if (i + 1 < shown) g.rect({x + 54, ry + 55, w - 70, 1}, th.dark ? rgb(0x1D1D1D) : rgb(0xEDEDED));
+        }
+        if (more && ui.flatButton({x + 16, y + sh - 42, 140, 32}, sitesAll_ ? "Show less" : "Show all " + std::to_string(c.sites.size()), 12.5f))
+            sitesAll_ = !sitesAll_;
+        y += sh;
+        g.text(x, y + 10, 11, "Tap the trash icon twice to remove", th.textDim);
+        return y + 30;
     }
 
     float pageAccounts(Ui& ui, float x, float y, float w) {

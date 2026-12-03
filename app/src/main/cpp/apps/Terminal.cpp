@@ -570,6 +570,8 @@ private:
         else if (w == "calc" || w == "calc.exe") sh->open(AppKind::Calculator);
         else if (w == "paint" || w == "mspaint" || w == "mspaint.exe") sh->open(AppKind::Paint);
         else if (w == "settings" || w == "ms-settings:") sh->open(AppKind::Settings);
+        else if (w == "ms-settings:storage" || w == "ms-settings:storagesense" || w == "ms-settings:tempfiles")
+            sh->open(AppKind::Settings, "storage");
         else if (w == "mines" || w == "minesweeper") sh->open(AppKind::Minesweeper);
         else if (w == "browser" || w == "chrome" || w == "msedge") sh->open(AppKind::Browser);
         else if (w.rfind("http://", 0) == 0 || w.rfind("https://", 0) == 0) sh->open(AppKind::Browser, name);

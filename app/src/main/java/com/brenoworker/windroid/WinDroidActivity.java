@@ -30,6 +30,7 @@ import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
+import android.webkit.WebStorage;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
@@ -126,6 +127,7 @@ public class WinDroidActivity extends NativeActivity {
     private SoundFx sounds;
     private Downloads downloads;
     private Extensions extensions;
+    private WebCache webCache;
 
     private final class Browser {
         final int id;
@@ -133,6 +135,7 @@ public class WinDroidActivity extends NativeActivity {
         FrameLayout frame;
         PopupWindow popup;
         String defaultAgent;
+        volatile String agent = "";
         volatile String url = "";
         volatile String title = "";
         volatile int progress = 100;
@@ -449,6 +452,17 @@ public class WinDroidActivity extends NativeActivity {
                 if (downloads != null) downloads.start(url, agent, null, null, null, name);
             }
         });
+        webCache = new WebCache(this, new WebCache.Listener() {
+            @Override
+            public void onPolicyChanged() {
+                ui(new Runnable() {
+                    @Override
+                    public void run() {
+                        applyCachePolicy();
+                    }
+                });
+            }
+        });
         bluetooth = new BluetoothHub(this);
         bluetooth.setSounds(sounds);
         winRuntime = new WinRuntime(this);
@@ -507,6 +521,7 @@ public class WinDroidActivity extends NativeActivity {
 
     @Override
     protected void onPause() {
+        if (webCache != null) webCache.pause();
         for (Browser b : browsers.values())
             if (b.web != null) b.web.onPause();
         super.onPause();
@@ -540,6 +555,7 @@ public class WinDroidActivity extends NativeActivity {
 
     private String dispatch(String cmd, final String arg) {
         if (cmd.startsWith("ext.")) return extensions == null ? "" : extensions.sys(cmd, arg);
+        if (cmd.startsWith("cache.")) return cacheCommand(cmd, arg);
         final BluetoothHub bt = bluetooth;
         final WinRuntime rt = winRuntime;
         if (bt == null || rt == null) return "";
@@ -692,6 +708,51 @@ public class WinDroidActivity extends NativeActivity {
         }
     }
 
+    private void applyCachePolicy() {
+        if (webCache == null) return;
+        int m = webCache.webViewCacheMode();
+        for (Browser b : browsers.values())
+            if (b.web != null) b.web.getSettings().setCacheMode(m);
+        if (spare != null) spare.getSettings().setCacheMode(m);
+    }
+
+    private String cacheCommand(String cmd, String arg) {
+        final WebCache wc = webCache;
+        if (wc == null) return "";
+        switch (cmd) {
+            case "cache.clearengine":
+                ui(new Runnable() {
+                    @Override
+                    public void run() {
+                        WebView w = spare;
+                        for (Browser b : browsers.values())
+                            if (w == null && b.web != null) w = b.web;
+                        boolean temp = w == null;
+                        if (temp) w = new WebView(WinDroidActivity.this);
+                        w.clearCache(true);
+                        if (temp) w.destroy();
+                        wc.sys("cache.measure", "");
+                    }
+                });
+                return "";
+            case "cache.clearsitedata":
+                ui(new Runnable() {
+                    @Override
+                    public void run() {
+                        WebStorage.getInstance().deleteAllData();
+                        CookieManager cm = CookieManager.getInstance();
+                        cm.removeAllCookies(null);
+                        cm.flush();
+                        storage().edit().clear().apply();
+                        wc.sys("cache.measure", "");
+                    }
+                });
+                return "";
+            default:
+                return wc.sys(cmd, arg);
+        }
+    }
+
     private static int parseInt(String s) {
         try {
             return Integer.parseInt(s.trim());
@@ -721,6 +782,7 @@ public class WinDroidActivity extends NativeActivity {
         if (sounds != null) sounds.release();
         for (Browser b : browsers.values()) release(b);
         if (extensions != null) extensions.destroy();
+        if (webCache != null) webCache.destroy();
         browsers.clear();
         if (spare != null) {
             spare.destroy();
@@ -808,6 +870,8 @@ public class WinDroidActivity extends NativeActivity {
         WebView web = spare != null ? spare : buildWebView();
         spare = null;
         b.defaultAgent = web.getSettings().getUserAgentString();
+        b.agent = b.defaultAgent == null ? "" : b.defaultAgent;
+        if (webCache != null) web.getSettings().setCacheMode(webCache.webViewCacheMode());
         web.addJavascriptInterface(new PageBridge(b), "WinDroid");
         storeShim(web);
         if (extensions != null) extensions.attach(b.id, web);
@@ -841,7 +905,10 @@ public class WinDroidActivity extends NativeActivity {
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
                 Extensions ex = extensions;
-                return ex == null ? null : ex.intercept(b.id, request);
+                WebResourceResponse own = ex == null ? null : ex.intercept(b.id, request);
+                if (own != null) return own;
+                WebCache wc = webCache;
+                return wc == null ? null : wc.intercept(request, b.agent);
             }
 
             @Override
@@ -1288,6 +1355,8 @@ public class WinDroidActivity extends NativeActivity {
             s.setUserAgentString(null);
         }
         setAgentMetadata(s, want);
+        String now = s.getUserAgentString();
+        b.agent = now == null ? "" : now;
         return true;
     }
 

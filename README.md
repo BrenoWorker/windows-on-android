@@ -136,6 +136,22 @@ UnRAR license: UnRAR source code may be used in any software to handle RAR archi
 
 Files downloaded in the Browser go to `C:\Users\User\Downloads`. A downloads button appears in the toolbar with a progress ring, and its flyout lists recent downloads with size, speed and time left, plus cancel, retry, open file and show in folder. Links, `data:` URLs and `blob:` URLs created by web apps (including the `<a download>` name) are supported.
 
+## Smart web cache
+
+The Browser keeps its own disk cache next to the Chromium one, so pages and web games start faster and keep working without a connection:
+
+- **What it saves**: images, scripts, style sheets, fonts, audio and game files (`.wasm`, `.data`, `.unityweb`, `.pck`, `.glb`, atlases and more) requested by pages
+- **HTTP aware**: follows `Cache-Control`, `Expires`, `Age`, `immutable` and `Vary`, revalidates with `ETag` and `Last-Modified` (`304 Not Modified`), and treats fingerprinted file names like `app.3f9a1c2b.js` as long-lived
+- **Fast memory tier**: small files are also kept in RAM, so repeated hits never touch the disk
+- **LRU with a size limit**: 64 MB to 1 GB, the least recently used files are removed first
+- **Offline**: when the device has no connection (or a server error happens), saved copies are served and the Chromium cache is used for pages
+- **Loading modes**: Normal, Prefer saved (uses saved copies without checking for updates, saves data) and Offline (never uses the network)
+- **Cookies stay in sync**: requests carry the page's cookies and `Set-Cookie` answers are written back
+
+### Temporary files
+
+Settings > System > Storage > Temporary files works like the Windows 11 page: a usage bar split by category, the cache switch, size limit and loading mode, hit rate, files served from cache and data saved, a breakdown by file type, the sites using the most space (remove any of them), and checkboxes to remove the smart web cache, the browser engine cache, or cookies and site data. Open it from the Terminal with `start ms-settings:tempfiles`.
+
 ## Sounds
 
 WinDroid plays its own synthesized system sounds in the spirit of Windows 11: startup, sign in, shut down, notification, message, error, device connected and disconnected, and volume change. They are generated as WAV files on first launch (`core/Sound.cpp`) and can be turned off or tried in Settings > System > Sound. The volume slider in Quick Settings sets their volume.
@@ -182,6 +198,7 @@ app/src/main/java
   Extensions        Chrome extension host: Web Store install, content scripts, messaging, background and popup pages
   DeclarativeRules  declarativeNetRequest rule parsing, indexing and matching
   WinRuntime        Windows runtime download, session and program management
+  WebCache          smart disk + memory HTTP cache for the Browser, offline fallback, stats and cleanup
 app/src/main/assets/wdx
   runtime.js        the chrome.* API shared by content scripts and extension pages
   content.js        per-extension document start bootstrap that matches and runs content scripts
