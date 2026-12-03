@@ -145,6 +145,7 @@ public class WinDroidActivity extends NativeActivity {
         volatile boolean editable;
         volatile boolean desktop;
         boolean desktopAgent;
+        Object desktopScript;
         boolean storeRetried;
         volatile int[] snapshot;
         boolean parked;
@@ -924,6 +925,7 @@ public class WinDroidActivity extends NativeActivity {
         s.setSupportMultipleWindows(false);
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
         s.setOffscreenPreRaster(true);
+        hideRequestedWith(s);
         CookieManager.getInstance().setAcceptCookie(true);
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, true);
         web.setBackgroundColor(Color.WHITE);
@@ -1015,6 +1017,7 @@ public class WinDroidActivity extends NativeActivity {
             @Override
             public void onPageStarted(WebView view, String url, Bitmap favicon) {
                 b.url = url == null ? "" : url;
+                if (b.desktopAgent && !documentStartSupported()) view.evaluateJavascript(desktopJs(b.defaultAgent), null);
                 if (url != null && url.startsWith("https://chromewebstore.google.com/unsupported") && !b.storeRetried) {
                     b.storeRetried = true;
                     applyAgent(b, url);
@@ -1377,22 +1380,79 @@ public class WinDroidActivity extends NativeActivity {
         b.web.reload();
     }
 
-    private static final String STORE_SHIM = "(function(){try{var n=navigator;"
-            + "var d={brands:[{brand:'Chromium',version:'131'},{brand:'Google Chrome',version:'131'}],mobile:false,platform:'Linux',"
-            + "getHighEntropyValues:function(){return Promise.resolve({brands:this.brands,mobile:false,platform:'Linux',platformVersion:'6.8.0',"
-            + "architecture:'x86',bitness:'64',model:'',uaFullVersion:'131.0.0.0',fullVersionList:this.brands});},toJSON:function(){return this;}};"
-            + "Object.defineProperty(Navigator.prototype,'userAgentData',{get:function(){return d;},configurable:true});"
-            + "Object.defineProperty(Navigator.prototype,'platform',{get:function(){return 'Linux x86_64';},configurable:true});"
-            + "Object.defineProperty(Navigator.prototype,'maxTouchPoints',{get:function(){return 0;},configurable:true});"
-            + "}catch(e){}})();";
+    private String desktopTemplate;
+
+    private String desktopJs(String agent) {
+        if (desktopTemplate == null) {
+            try (java.io.InputStream in = getAssets().open("web/desktop.js")) {
+                java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+                byte[] buf = new byte[8192];
+                int n;
+                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                desktopTemplate = new String(out.toByteArray(), java.nio.charset.StandardCharsets.UTF_8);
+            } catch (java.io.IOException e) {
+                desktopTemplate = "";
+            }
+        }
+        return desktopTemplate.replace("%MAJOR%", chromeMajor(agent)).replace("%FULL%", chromeFull(agent));
+    }
+
+    private static String chromeFull(String agent) {
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("Chrome/([0-9][0-9.]*)").matcher(agent == null ? "" : agent);
+        String v = m.find() ? m.group(1) : "131.0.0.0";
+        while (v.split("\\.").length < 4) v += ".0";
+        return v;
+    }
+
+    private static String chromeMajor(String agent) {
+        String full = chromeFull(agent);
+        int dot = full.indexOf('.');
+        return dot > 0 ? full.substring(0, dot) : full;
+    }
+
+    private static String desktopAgent(String agent) {
+        return "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/" + chromeMajor(agent)
+                + ".0.0.0 Safari/537.36";
+    }
+
+    private static boolean documentStartSupported() {
+        try {
+            return androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.DOCUMENT_START_SCRIPT);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static void hideRequestedWith(WebSettings s) {
+        try {
+            if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST))
+                androidx.webkit.WebSettingsCompat.setRequestedWithHeaderOriginAllowList(s, java.util.Collections.<String>emptySet());
+        } catch (Throwable ignored) {
+            return;
+        }
+    }
 
     private void storeShim(WebView web) {
         try {
-            if (!androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.DOCUMENT_START_SCRIPT)) return;
+            if (!documentStartSupported()) return;
             java.util.Set<String> rules = new java.util.HashSet<>();
             rules.add("https://chromewebstore.google.com");
             rules.add("https://chrome.google.com");
-            androidx.webkit.WebViewCompat.addDocumentStartJavaScript(web, STORE_SHIM, rules);
+            androidx.webkit.WebViewCompat.addDocumentStartJavaScript(web, desktopJs(web.getSettings().getUserAgentString()), rules);
+        } catch (Throwable ignored) {
+            return;
+        }
+    }
+
+    private void desktopScript(Browser b, boolean on) {
+        try {
+            if (on && b.desktopScript == null && documentStartSupported()) {
+                b.desktopScript = androidx.webkit.WebViewCompat.addDocumentStartJavaScript(b.web, desktopJs(b.defaultAgent),
+                        java.util.Collections.singleton("*"));
+            } else if (!on && b.desktopScript != null) {
+                ((androidx.webkit.ScriptHandler) b.desktopScript).remove();
+                b.desktopScript = null;
+            }
         } catch (Throwable ignored) {
             return;
         }
@@ -1410,39 +1470,59 @@ public class WinDroidActivity extends NativeActivity {
         b.desktopAgent = want;
         WebSettings s = b.web.getSettings();
         if (want) {
-            String agent = b.defaultAgent == null ? "" : b.defaultAgent;
-            agent = agent.replaceAll("\\(Linux; Android[^)]*\\)", "(X11; Linux x86_64)")
-                    .replace(" Mobile", "")
-                    .replace("; wv", "")
-                    .replaceAll("Version/[0-9.]+ ", "");
-            s.setUserAgentString(agent);
+            s.setUserAgentString(desktopAgent(b.defaultAgent));
         } else {
             s.setUserAgentString(null);
         }
-        setAgentMetadata(s, want);
+        setAgentMetadata(s, want, b.defaultAgent);
+        desktopScript(b, want);
         String now = s.getUserAgentString();
         b.agent = now == null ? "" : now;
         return true;
     }
 
-    private static void setAgentMetadata(WebSettings s, boolean desktop) {
+    private static void call(Class<?> c, Object target, String name, Class<?> type, Object value) {
+        try {
+            c.getMethod(name, type).invoke(target, value);
+        } catch (Throwable ignored) {
+            return;
+        }
+    }
+
+    private static void setAgentMetadata(WebSettings s, boolean desktop, String agent) {
         try {
             if (!androidx.webkit.WebViewFeature.isFeatureSupported("USER_AGENT_METADATA")) return;
             Class<?> compat = Class.forName("androidx.webkit.WebSettingsCompat");
             Class<?> meta = Class.forName("androidx.webkit.UserAgentMetadata");
-            Object value;
+            Class<?> builder = Class.forName("androidx.webkit.UserAgentMetadata$Builder");
+            Object bld = builder.getConstructor().newInstance();
             if (desktop) {
-                Class<?> builder = Class.forName("androidx.webkit.UserAgentMetadata$Builder");
-                Object bld = builder.getConstructor().newInstance();
-                builder.getMethod("setMobile", boolean.class).invoke(bld, false);
-                builder.getMethod("setPlatform", String.class).invoke(bld, "Linux");
-                builder.getMethod("setPlatformVersion", String.class).invoke(bld, "6.8.0");
-                builder.getMethod("setModel", String.class).invoke(bld, "");
-                value = builder.getMethod("build").invoke(bld);
-            } else {
-                Class<?> builder = Class.forName("androidx.webkit.UserAgentMetadata$Builder");
-                value = builder.getMethod("build").invoke(builder.getConstructor().newInstance());
+                String major = chromeMajor(agent), full = chromeFull(agent);
+                java.util.List<Object> brands = new java.util.ArrayList<>();
+                try {
+                    Class<?> bv = Class.forName("androidx.webkit.UserAgentMetadata$BrandVersion$Builder");
+                    String[][] list = {{"Google Chrome", major, full}, {"Chromium", major, full}, {"Not_A Brand", "24", "24.0.0.0"}};
+                    for (String[] e : list) {
+                        Object vb = bv.getConstructor().newInstance();
+                        call(bv, vb, "setBrand", String.class, e[0]);
+                        call(bv, vb, "setMajorVersion", String.class, e[1]);
+                        call(bv, vb, "setFullVersion", String.class, e[2]);
+                        brands.add(bv.getMethod("build").invoke(vb));
+                    }
+                } catch (Throwable ignored) {
+                    brands.clear();
+                }
+                if (!brands.isEmpty()) call(builder, bld, "setBrandVersionList", java.util.List.class, brands);
+                call(builder, bld, "setFullVersion", String.class, full);
+                call(builder, bld, "setMobile", boolean.class, false);
+                call(builder, bld, "setPlatform", String.class, "Windows");
+                call(builder, bld, "setPlatformVersion", String.class, "15.0.0");
+                call(builder, bld, "setArchitecture", String.class, "x86");
+                call(builder, bld, "setBitness", int.class, 64);
+                call(builder, bld, "setModel", String.class, "");
+                call(builder, bld, "setWow64", boolean.class, false);
             }
+            Object value = builder.getMethod("build").invoke(bld);
             compat.getMethod("setUserAgentMetadata", WebSettings.class, meta).invoke(null, s, value);
         } catch (Throwable ignored) {
             return;

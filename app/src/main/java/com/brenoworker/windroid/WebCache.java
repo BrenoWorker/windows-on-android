@@ -66,7 +66,7 @@ final class WebCache {
 
     static {
         Collections.addAll(SKIP_REQUEST, "range", "accept-encoding", "if-none-match", "if-modified-since", "if-match",
-                "if-unmodified-since", "if-range", "cookie", "host", "connection", "content-length");
+                "if-unmodified-since", "if-range", "cookie", "host", "connection", "content-length", "x-requested-with");
         Collections.addAll(SKIP_RESPONSE, "content-encoding", "content-length", "transfer-encoding", "set-cookie", "set-cookie2",
                 "connection", "keep-alive", "proxy-connection", "x-android-received-millis", "x-android-sent-millis",
                 "x-android-response-source", "x-android-selected-protocol");

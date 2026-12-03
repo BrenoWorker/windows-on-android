@@ -136,6 +136,18 @@ UnRAR license: UnRAR source code may be used in any software to handle RAR archi
 
 Files downloaded in the Browser go to `C:\Users\User\Downloads`. A downloads button appears in the toolbar with a progress ring, and its flyout lists recent downloads with size, speed and time left, plus cancel, retry, open file and show in folder. Links, `data:` URLs and `blob:` URLs created by web apps (including the `<a download>` name) are supported.
 
+## Desktop site mode
+
+The monitor button in the Browser makes websites (Google included) see a Windows PC running Google Chrome, not an Android phone:
+
+- **User agent**: `Windows NT 10.0; Win64; x64` with the real Chrome version of the WebView
+- **Client Hints** (`Sec-CH-UA-*` headers and `navigator.userAgentData`): Google Chrome brands, platform Windows 11, x86 64-bit, not mobile
+- **No WebView markers**: the `X-Requested-With` header with the app package is removed (always, not only in desktop mode), and `wv` / `Version/4.0` are gone from the user agent
+- **Page side**: `navigator.platform` is `Win32`, no touch points, no `ontouchstart`, `TouchEvent` or `window.orientation`, `(pointer: fine)` and `(hover: hover)` media queries match, a 1920×1080 landscape screen and a desktop WebGL renderer
+- **Layout**: `width=device-width` viewports are replaced with a 1280 px desktop viewport, so responsive sites render their desktop layout zoomed to fit, like "Desktop site" in Chrome
+
+The same identity is used automatically on the Chrome Web Store.
+
 ## Smart web cache
 
 The Browser keeps its own disk cache next to the Chromium one, so pages and web games start faster and keep working without a connection:
