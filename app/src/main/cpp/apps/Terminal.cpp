@@ -1,12 +1,17 @@
 #include <unistd.h>
 
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <ctime>
 #include <memory>
 #include <sstream>
 
+#include "../core/Pty.h"
+#include "../core/Vt.h"
 #include "Apps.h"
 #include "Common.h"
+#include "TermGlyphs.h"
 
 namespace wd {
 
@@ -22,7 +27,7 @@ const Color kGreen = rgb(0x16C60C);
 const Color kBlue = rgb(0x3B78FF);
 const Color kWhite = rgb(0xF2F2F2);
 
-enum Profile { ProfilePowerShell = 0, ProfileCmd = 1 };
+enum Profile { ProfilePowerShell = 0, ProfileCmd = 1, ProfileLinux = 2 };
 
 struct Seg {
     std::string t;
@@ -181,6 +186,22 @@ public:
         Gfx& g = *ui.g;
         if (tabs_.empty()) return;
         g.rect(c, kBg);
+        for (auto& t : tabs_)
+            if (t->profile == ProfileLinux) pump(*t);
+        for (int i = (int)tabs_.size() - 1; i >= 0; i--)
+            if (tabs_[(size_t)i]->closeMe) {
+                bool last = tabs_.size() == 1;
+                closeTab(i);
+                if (last) return;
+            }
+        if (tabs_.empty()) return;
+        if (curSession().profile == ProfileLinux) {
+            Session& ls = curSession();
+            title = tabTitle(ls);
+            drawLinux(ui, c, ls);
+            if (menuOpen_) drawMenu(ui, c);
+            return;
+        }
         if (ui.focus && !menuOpen_) handleInput(ui, curSession());
         if (tabs_.empty()) return;
         Session& s = curSession();
@@ -252,6 +273,19 @@ private:
         LineEdit input;
         float scroll = 0;
         bool stick = true;
+        std::unique_ptr<Pty> pty;
+        std::unique_ptr<Vt> vt;
+        int vtScroll = 0;
+        int lastSb = 0;
+        float scrollAcc = 0;
+        bool ctrl = false;
+        bool alt = false;
+        bool exited = false;
+        bool started = false;
+        std::string toast;
+        double toastT = -10;
+        std::string openFile;
+        bool closeMe = false;
     };
     struct Layout {
         std::vector<Rect> tabs;
@@ -284,10 +318,31 @@ private:
 
     std::string tabTitle(const Session& s) const {
         if (s.profile == ProfilePowerShell) return "PowerShell";
+        if (s.profile == ProfileLinux) {
+            std::string t;
+            if (s.vt) {
+                const std::string& raw = s.vt->title();
+                size_t i = 0;
+                while (i < raw.size()) {
+                    uint32_t cp = utf8Decode(raw, i);
+                    if (term::inAtlas(cp)) utf8Append(t, cp);
+                }
+                size_t a = t.find_first_not_of(' ');
+                t = a == std::string::npos ? std::string() : t.substr(a);
+            }
+            return t.empty() ? "Debian" : t;
+        }
         return "Command Prompt";
     }
 
     static void drawProfileIcon(Gfx& g, int profile, const Rect& r) {
+        if (profile == ProfileLinux) {
+            float u = r.w / 16;
+            g.circle(r.cx(), r.cy(), 7.5f * u, rgb(0xD70A53));
+            g.arc(r.cx() + 0.6f * u, r.cy(), 3.6f * u, 0.6f, 5.6f, 1.5f * u, kWhite);
+            g.circle(r.cx() + 0.6f * u, r.cy(), 1.1f * u, kWhite);
+            return;
+        }
         if (profile == ProfileCmd) {
             drawIcon(g, IcTerminal, r, kWhite);
             return;
@@ -303,6 +358,12 @@ private:
         auto t = std::make_unique<Session>();
         t->profile = profile;
         t->cwd = cwd;
+        if (profile == ProfileLinux) {
+            tabs_.push_back(std::move(t));
+            cur_ = (int)tabs_.size() - 1;
+            startLinux(*tabs_.back(), "");
+            return;
+        }
         if (profile == ProfilePowerShell) {
             t->out.push_back({{"WinDroid PowerShell 7.4.6", kFg}});
             t->out.push_back({{"Type 'help' to see the available commands.", kGray}});
@@ -396,10 +457,536 @@ private:
         sp->stick = true;
     }
 
+
+    static Color vtColor(uint32_t v, Color def) { return v == Vt::kDefault ? def : rgb(v); }
+
+    void notify(Session& s, const std::string& t) {
+        s.toast = t;
+        s.toastT = -1;
+    }
+
+    void startLinux(Session& s, const std::string& command) {
+        if (!s.vt) s.vt = std::make_unique<Vt>(80, 24);
+        s.pty.reset();
+        s.exited = false;
+        s.vtScroll = 0;
+        std::string spec = shell->sys("lx.prepare");
+        std::vector<std::string> argv, env;
+        std::string dir, problem;
+        size_t p = 0;
+        while (p < spec.size()) {
+            size_t nl = spec.find('\n', p);
+            if (nl == std::string::npos) nl = spec.size();
+            std::string ln = spec.substr(p, nl - p);
+            p = nl + 1;
+            if (ln.size() < 2 || ln[1] != '\t') continue;
+            std::string v = ln.substr(2);
+            if (ln[0] == 'A') argv.push_back(v);
+            if (ln[0] == 'V') env.push_back(v);
+            if (ln[0] == 'D') dir = v;
+            if (ln[0] == 'E') problem = v;
+            if (ln[0] == 'O') s.openFile = v;
+        }
+        if (problem.empty() && argv.empty()) problem = "The Linux environment isn't available on this device.";
+        if (!problem.empty()) {
+            std::string msg = "\x1b[1;31m" + problem + "\x1b[0m\r\n";
+            msg += "\x1b[90mType 'wsl --install' in PowerShell to install Debian, then press Enter here to try again.\x1b[0m\r\n";
+            s.vt->feed(msg.data(), msg.size());
+            s.exited = true;
+            return;
+        }
+        if (!s.started) {
+            std::string banner =
+                "\x1b[1;38;2;215;10;83mDebian GNU/Linux\x1b[0m on WinDroid \x1b[90m(arm64, proot)\x1b[0m\r\n"
+                "\x1b[90mYour C: drive is at\x1b[0m /mnt/c\x1b[90m. Install packages with\x1b[0m apt install <name>\r\n"
+                "Type \x1b[1;33mclaude\x1b[0m to install and start \x1b[38;2;217;119;87mClaude Code\x1b[0m.\r\n\r\n";
+            s.vt->feed(banner.data(), banner.size());
+            s.started = true;
+        }
+        auto pty = std::make_unique<Pty>();
+        if (!pty->start(argv, env, dir, s.vt->cols(), s.vt->rows())) {
+            std::string msg = "\x1b[1;31mCouldn't start Linux: " + pty->error() + "\x1b[0m\r\n";
+            s.vt->feed(msg.data(), msg.size());
+            s.exited = true;
+            return;
+        }
+        if (!command.empty()) pty->write(command + "\r");
+        s.pty = std::move(pty);
+        s.lastSb = s.vt->scrollbackSize();
+    }
+
+    void pump(Session& s) {
+        if (!s.vt) return;
+        int sb0 = s.vt->scrollbackSize();
+        if (s.pty) {
+            std::string out;
+            int n = s.pty->read(out, 1 << 20);
+            if (!out.empty()) s.vt->feed(out.data(), out.size());
+            std::string rep = s.vt->takeReplies();
+            if (!rep.empty()) s.pty->write(rep);
+            for (auto& u : s.vt->takeOpenRequests()) openUrl(s, u);
+            std::string clip;
+            if (s.vt->takeClipboard(clip)) {
+                shell->sys("clip.set", clip);
+                notify(s, "Copied to clipboard");
+            }
+            if (s.vt->takeBell()) shell->playSound("notify");
+            if (!s.openFile.empty() && access(s.openFile.c_str(), F_OK) == 0) {
+                std::string list;
+                FILE* f = fopen(s.openFile.c_str(), "rb");
+                if (f) {
+                    char buf[4096];
+                    size_t got;
+                    while ((got = fread(buf, 1, sizeof buf, f)) > 0 && list.size() < 65536) list.append(buf, got);
+                    fclose(f);
+                }
+                unlink(s.openFile.c_str());
+                size_t q = 0;
+                while (q < list.size()) {
+                    size_t nl = list.find('\n', q);
+                    if (nl == std::string::npos) nl = list.size();
+                    std::string u = list.substr(q, nl - q);
+                    q = nl + 1;
+                    while (!u.empty() && (u.back() == '\r' || u.back() == ' ')) u.pop_back();
+                    if (!u.empty()) openUrl(s, u);
+                }
+            }
+            if (!s.exited && (n < 0 || (n == 0 && !s.pty->running()))) {
+                if (!s.pty->running()) {
+                    int code = s.pty->exitCode();
+                    if (code == 0) s.closeMe = true;
+                    std::string msg = "\r\n\x1b[90m[Process exited with code " + std::to_string(code) + ". Press Enter to restart.]\x1b[0m\r\n";
+                    s.vt->feed(msg.data(), msg.size());
+                    s.exited = true;
+                    s.pty.reset();
+                }
+            }
+        }
+        int grew = s.vt->scrollbackSize() - sb0;
+        if (s.vtScroll > 0 && grew > 0) s.vtScroll = std::min(s.vt->scrollbackSize(), s.vtScroll + grew);
+        s.lastSb = s.vt->scrollbackSize();
+    }
+
+    void openUrl(Session& s, const std::string& url) {
+        if (url.rfind("http://", 0) != 0 && url.rfind("https://", 0) != 0) return;
+        shell->sys("url.open", url);
+        notify(s, "Opening in your browser...");
+    }
+
+    void send(Session& s, const std::string& data) {
+        if (s.exited || !s.pty || data.empty()) return;
+        s.pty->write(data);
+        s.vtScroll = 0;
+    }
+
+    void sendKey(Session& s, int k) {
+        if (s.exited) {
+            if (k == KeyEnter) startLinux(s, "");
+            return;
+        }
+        bool app = s.vt->appCursor();
+        std::string mod = s.ctrl ? "5" : (s.alt ? "3" : "");
+        auto arrow = [&](char ch) {
+            if (!mod.empty()) return std::string("\x1b[1;") + mod + ch;
+            return std::string(app ? "\x1bO" : "\x1b[") + ch;
+        };
+        std::string seq;
+        switch (k) {
+            case KeyUp: seq = arrow('A'); break;
+            case KeyDown: seq = arrow('B'); break;
+            case KeyRight: seq = arrow('C'); break;
+            case KeyLeft: seq = arrow('D'); break;
+            case KeyHome: seq = arrow('H'); break;
+            case KeyEnd: seq = arrow('F'); break;
+            case KeyEnter: seq = s.alt ? "\x1b\r" : "\r"; break;
+            case KeyBackspace: seq = s.ctrl ? "\x08" : (s.alt ? "\x1b\x7f" : "\x7f"); break;
+            case KeyDelete: seq = "\x1b[3~"; break;
+            case KeyTab: seq = s.ctrl ? "\t" : (s.alt ? "\x1b\t" : "\t"); break;
+            case KeyEscape: seq = "\x1b"; break;
+            default: break;
+        }
+        s.ctrl = s.alt = false;
+        send(s, seq);
+    }
+
+    void sendChar(Session& s, uint32_t cp) {
+        if (s.exited) return;
+        std::string out;
+        if (s.ctrl && cp < 128) {
+            uint32_t u = cp;
+            if (u >= 'a' && u <= 'z') u -= 32;
+            if (u >= '@' && u <= '_')
+                out = std::string(1, (char)(u - '@'));
+            else if (u == ' ' || u == '2')
+                out = std::string(1, '\0');
+            else if (u == '?' || u == '8')
+                out = "\x7f";
+            else if (u >= '3' && u <= '7')
+                out = std::string(1, (char)(u - '3' + 27));
+            else
+                out = utf8From(cp);
+        } else if (cp == 10) {
+            out = "\r";
+        } else {
+            out = utf8From(cp);
+        }
+        if (s.alt) out = "\x1b" + out;
+        s.ctrl = s.alt = false;
+        send(s, out);
+    }
+
+    void paste(Session& s) {
+        std::string t = shell->sys("clip.get");
+        if (t.empty()) {
+            notify(s, "The clipboard is empty");
+            return;
+        }
+        std::string norm;
+        for (size_t i = 0; i < t.size(); i++) {
+            if (t[i] == '\r') {
+                norm += '\r';
+                if (i + 1 < t.size() && t[i + 1] == '\n') i++;
+            } else if (t[i] == '\n') {
+                norm += '\r';
+            } else if (t[i] == '\x1b') {
+                continue;
+            } else {
+                norm += t[i];
+            }
+        }
+        if (s.vt->bracketedPaste()) norm = "\x1b[200~" + norm + "\x1b[201~";
+        send(s, norm);
+    }
+
+    std::string logicalLine(const Session& s, int index, int col, int& offset) const {
+        int first = index;
+        while (first > 0 && s.vt->line(first - 1).wrapped) first--;
+        std::string text;
+        offset = -1;
+        int i = first;
+        int total = s.vt->scrollbackSize() + s.vt->rows();
+        while (i < total) {
+            const VtLine& L = s.vt->line(i);
+            for (size_t x = 0; x < L.cells.size(); x++) {
+                const VtCell& c = L.cells[x];
+                if (i == index && (int)x == col) offset = (int)text.size();
+                if (c.ch == 0) continue;
+                utf8Append(text, c.ch);
+            }
+            if (!L.wrapped) break;
+            i++;
+        }
+        size_t e = text.find_last_not_of(' ');
+        text = e == std::string::npos ? std::string() : text.substr(0, e + 1);
+        return text;
+    }
+
+    static std::string urlAt(const std::string& text, int offset) {
+        size_t p = 0;
+        while (true) {
+            size_t a = text.find("http", p);
+            if (a == std::string::npos) return "";
+            if (text.compare(a, 7, "http://") != 0 && text.compare(a, 8, "https://") != 0) {
+                p = a + 4;
+                continue;
+            }
+            size_t b = a;
+            while (b < text.size()) {
+                char ch = text[b];
+                if (ch == ' ' || ch == '"' || ch == '\'' || ch == '<' || ch == '>' || ch == '`' || (unsigned char)ch < 32) break;
+                b++;
+            }
+            std::string url = text.substr(a, b - a);
+            while (!url.empty() && std::string(".,;:!?").find(url.back()) != std::string::npos) url.pop_back();
+            if (!url.empty() && url.back() == ')' && url.find('(') == std::string::npos) url.pop_back();
+            if (offset < 0 || (offset >= (int)a && offset <= (int)(a + url.size()))) return url;
+            p = b;
+        }
+    }
+
+    void drawCellGlyph(Gfx& g, uint32_t cp, float x, float y, float cw, float lh, float size, Color c, bool bold, int mono) {
+        if (term::drawSpecial(g, cp, x, y, cw, lh, c)) return;
+        uint32_t f = term::asciiFallback(cp);
+        if (f) cp = f;
+        if (cp == ' ') return;
+        float ty = y + (lh - g.lineHeight(size, mono)) * 0.5f;
+        if (term::inAtlas(cp)) {
+            std::string str = utf8From(cp);
+            if (bold)
+                g.textBold(x, ty, size, str, c, mono);
+            else
+                g.text(x, ty, size, str, c, mono);
+            return;
+        }
+        int w = Vt::charWidth(cp);
+        float bw = cw * w;
+        g.stroke({x + bw * 0.18f, y + lh * 0.22f, bw * 0.64f, lh * 0.56f}, alpha(c, 0.6f * c.a), 1.5f, 1);
+    }
+
+    void drawLinux(Ui& ui, const Rect& c, Session& s) {
+        Gfx& g = *ui.g;
+        int mono = shell->monoFont();
+        const float size = 13;
+        float cw = std::max(1.f, g.textWidth(size, "M", mono));
+        float lh = std::floor(g.lineHeight(size, mono) * 1.12f);
+        float barH = 42;
+        Rect bar{c.x, c.b() - barH, c.w, barH};
+        Rect area{c.x + 6, c.y + 4, c.w - 12, c.h - barH - 8};
+        int cols = std::max(10, (int)(area.w / cw));
+        int rows = std::max(3, (int)(area.h / lh));
+        if (!s.vt) s.vt = std::make_unique<Vt>(cols, rows);
+        if (cols != s.vt->cols() || rows != s.vt->rows()) {
+            s.vt->resize(cols, rows);
+            if (s.pty) s.pty->resize(cols, rows);
+        }
+        if (s.toastT < 0) s.toastT = ui.time;
+
+        if (ui.focus && !menuOpen_) {
+            if (!ui.chars.empty() || !ui.keys.empty()) lastInput_ = ui.time;
+            for (uint32_t ch : ui.chars) {
+                if (ch < 32 && ch != 10) {
+                    if (ch == 9)
+                        sendKey(s, KeyTab);
+                    else if (ch == 13)
+                        sendKey(s, KeyEnter);
+                    else if (ch == 27)
+                        sendKey(s, KeyEscape);
+                    else
+                        send(s, std::string(1, (char)ch));
+                } else {
+                    if (s.exited && ch == 10) {
+                        sendKey(s, KeyEnter);
+                        continue;
+                    }
+                    sendChar(s, ch);
+                }
+            }
+            for (int k : ui.keys) sendKey(s, k);
+        }
+
+        int sb = s.vt->scrollbackSize();
+        bool altScr = s.vt->altScreen();
+        if (!menuOpen_ && ui.dragging(area)) {
+            s.scrollAcc += ui.dy();
+            int steps = (int)(s.scrollAcc / lh);
+            if (steps != 0) {
+                s.scrollAcc -= steps * lh;
+                if (altScr) {
+                    if (s.vt->mouseMode() && s.vt->mouseSgr()) {
+                        int mx = (int)((ui.x - area.x) / cw) + 1, my = (int)((ui.y - area.y) / lh) + 1;
+                        for (int i = 0; i < std::abs(steps); i++)
+                            send(s, "\x1b[<" + std::to_string(steps > 0 ? 64 : 65) + ";" + std::to_string(mx) + ";" + std::to_string(my) + "M");
+                    } else {
+                        for (int i = 0; i < std::abs(steps); i++) send(s, std::string(s.vt->appCursor() ? "\x1bO" : "\x1b[") + (steps > 0 ? "A" : "B"));
+                    }
+                } else {
+                    s.vtScroll = std::max(0, std::min(sb, s.vtScroll + steps));
+                }
+            }
+        } else if (!ui.down) {
+            s.scrollAcc = 0;
+        }
+        if (altScr) s.vtScroll = 0;
+        int base = sb - s.vtScroll;
+
+        if (!menuOpen_ && ui.clicked(area)) {
+            int col = (int)((ui.x - area.x) / cw), row = (int)((ui.y - area.y) / lh);
+            const VtLine& L = s.vt->line(base + row);
+            std::string link;
+            if (col >= 0 && col < (int)L.cells.size() && L.cells[(size_t)col].link) link = s.vt->linkUrl(L.cells[(size_t)col].link);
+            if (link.empty()) {
+                int off = -1;
+                std::string text = logicalLine(s, base + row, col, off);
+                if (off >= 0) link = urlAt(text, off);
+            }
+            if (!link.empty())
+                openUrl(s, link);
+            else
+                ui.requestKeyboard = true;
+        }
+        if (!menuOpen_ && ui.longPressed(area) && !ui.longFired) {
+            int col = (int)((ui.x - area.x) / cw), row = (int)((ui.y - area.y) / lh);
+            int off = -1;
+            std::string text = logicalLine(s, base + row, col, off);
+            std::string url = urlAt(text, off);
+            std::string pick = url.empty() ? text : url;
+            if (!pick.empty()) {
+                shell->sys("clip.set", pick);
+                notify(s, url.empty() ? "Line copied" : "Link copied");
+                s.toastT = ui.time;
+            }
+            ui.longFired = true;
+        }
+
+        g.pushClip({c.x, c.y, c.w, c.h - barH});
+        for (int r = 0; r < rows; r++) {
+            const VtLine& L = s.vt->line(base + r);
+            float y = area.y + r * lh;
+            int n = std::min((int)L.cells.size(), cols);
+            int runStart = -1;
+            Color runBg{};
+            auto flushBg = [&](int end) {
+                if (runStart >= 0) g.rect({area.x + runStart * cw, y, (end - runStart) * cw + 0.5f, lh}, runBg);
+                runStart = -1;
+            };
+            for (int x = 0; x < n; x++) {
+                const VtCell& cell = L.cells[(size_t)x];
+                bool inv = cell.attr & VtInverse;
+                uint32_t bgv = inv ? (cell.fg == Vt::kDefault ? 0xCCCCCC : cell.fg) : cell.bg;
+                if (inv && cell.fg == Vt::kDefault) bgv = 0xCCCCCC;
+                if (!inv && bgv == Vt::kDefault) {
+                    flushBg(x);
+                    continue;
+                }
+                Color bc = rgb(bgv);
+                if (runStart >= 0 && (bc.r != runBg.r || bc.g != runBg.g || bc.b != runBg.b)) flushBg(x);
+                if (runStart < 0) {
+                    runStart = x;
+                    runBg = bc;
+                }
+            }
+            flushBg(n);
+
+            std::string run;
+            float runX = 0;
+            Color runC{};
+            bool runBold = false;
+            auto flush = [&]() {
+                if (!run.empty()) {
+                    float ty = y + (lh - g.lineHeight(size, mono)) * 0.5f;
+                    if (runBold)
+                        g.textBold(runX, ty, size, run, runC, mono);
+                    else
+                        g.text(runX, ty, size, run, runC, mono);
+                }
+                run.clear();
+            };
+            for (int x = 0; x < n; x++) {
+                const VtCell& cell = L.cells[(size_t)x];
+                if (cell.ch == 0) continue;
+                bool inv = cell.attr & VtInverse;
+                Color fc = inv ? vtColor(cell.bg, kBg) : vtColor(cell.fg, kFg);
+                if (cell.attr & VtDim) fc = alpha(fc, 0.6f);
+                bool bold = cell.attr & VtBold;
+                float px = area.x + x * cw;
+                if (cell.attr & (VtUnderline | VtLink)) g.rect({px, y + lh - 2, cw * Vt::charWidth(cell.ch), 1}, (cell.attr & VtUnderline) ? fc : alpha(fc, 0.45f));
+                if (cell.attr & VtStrike) g.rect({px, y + lh * 0.5f, cw, 1}, fc);
+                if ((cell.attr & VtHidden) || cell.ch == ' ') {
+                    flush();
+                    continue;
+                }
+                bool simple = cell.ch > 32 && cell.ch < 0x7F;
+                if (simple) {
+                    bool same = !run.empty() && fc.r == runC.r && fc.g == runC.g && fc.b == runC.b && fc.a == runC.a && bold == runBold &&
+                                std::fabs(runX + utf8Length(run) * cw - px) < 0.5f;
+                    if (!same) {
+                        flush();
+                        runX = px;
+                        runC = fc;
+                        runBold = bold;
+                    }
+                    run += (char)cell.ch;
+                } else {
+                    flush();
+                    drawCellGlyph(g, cell.ch, px, y, cw, lh, size, fc, bold, mono);
+                }
+            }
+            flush();
+        }
+
+        if (s.vtScroll == 0 && s.vt->cursorVisible() && !s.exited) {
+            int cx = s.vt->cursorX(), cy = s.vt->cursorY();
+            Rect cr{area.x + cx * cw, area.y + cy * lh, cw, lh};
+            if (ui.focus) {
+                g.rect(cr, rgb(0xCCCCCC, 0.9f));
+                const VtCell& cell = s.vt->line(sb + cy).cells[(size_t)std::min(cx, (int)s.vt->line(sb + cy).cells.size() - 1)];
+                if (cell.ch > 32) drawCellGlyph(g, cell.ch, cr.x, cr.y, cw, lh, size, kBg, false, mono);
+            } else {
+                g.stroke(cr, rgb(0xCCCCCC, 0.8f), 0, 1);
+            }
+        }
+
+        if (s.vtScroll > 0) {
+            float total = (float)(sb + rows);
+            float bh = std::max(24.f, area.h * rows / total);
+            float by = area.y + (area.h - bh) * (float)(sb - s.vtScroll) / std::max(1.f, (float)sb);
+            g.rect({c.r() - 6, by, 3, bh}, rgb(0xFFFFFF, 0.3f), 1.5f);
+            Rect jb{c.r() - 46, area.b() - 40, 34, 34};
+            g.rect(jb, rgb(0x2C2C2C, 0.95f), 17);
+            drawIcon(g, IcGlyphDown, jb.centered(14, 14), kWhite);
+            if (ui.clicked(jb)) s.vtScroll = 0;
+        }
+        if (!s.toast.empty() && ui.time - s.toastT < 2.2) {
+            float tw = g.textWidth(12, s.toast) + 28;
+            Rect tr{c.cx() - tw / 2, c.y + 12, tw, 30};
+            g.rect(tr, rgb(0x2C2C2C, 0.96f), 15);
+            g.stroke(tr, rgb(0xFFFFFF, 0.1f), 15, 1);
+            g.textIn(tr, 12, s.toast, kWhite, AlignCenter);
+        }
+        g.popClip();
+
+        drawKeyBar(ui, bar, s);
+    }
+
+    void drawKeyBar(Ui& ui, const Rect& bar, Session& s) {
+        Gfx& g = *ui.g;
+        g.rect(bar, rgb(0x1A1A1A));
+        g.rect({bar.x, bar.y, bar.w, 1}, rgb(0xFFFFFF, 0.08f));
+        enum { KEsc, KTab, KCtrl, KAlt, KLeft, KDown, KUp, KRight, KCtrlC, KPaste, KKeyboard };
+        std::vector<int> keys = {KEsc, KTab, KCtrl, KAlt, KLeft, KDown, KUp, KRight, KCtrlC, KPaste, KKeyboard};
+        if (bar.w < 440) keys = {KEsc, KTab, KCtrl, KLeft, KDown, KUp, KRight, KCtrlC, KPaste};
+        if (bar.w < 330) keys = {KEsc, KCtrl, KLeft, KUp, KDown, KRight, KPaste};
+        float kw = (bar.w - 8) / keys.size();
+        for (size_t i = 0; i < keys.size(); i++) {
+            int k = keys[i];
+            Rect r{bar.x + 4 + i * kw, bar.y + 5, kw - 4, bar.h - 10};
+            bool on = (k == KCtrl && s.ctrl) || (k == KAlt && s.alt);
+            if (on) g.rect(r, rgb(0x3B78FF, 0.55f), 5);
+            if (ui.held(r)) g.rect(r, rgb(0xFFFFFF, 0.14f), 5);
+            Rect ic = r.centered(14, 14);
+            switch (k) {
+                case KEsc: g.textIn(r, 12, "Esc", kWhite, AlignCenter); break;
+                case KTab: g.textIn(r, 12, "Tab", kWhite, AlignCenter); break;
+                case KCtrl: g.textIn(r, 12, "Ctrl", kWhite, AlignCenter); break;
+                case KAlt: g.textIn(r, 12, "Alt", kWhite, AlignCenter); break;
+                case KLeft: drawIcon(g, IcGlyphBack, ic, kWhite); break;
+                case KRight: drawIcon(g, IcGlyphForward, ic, kWhite); break;
+                case KUp: drawIcon(g, IcGlyphUp, ic, kWhite); break;
+                case KDown: drawIcon(g, IcGlyphDown, ic, kWhite); break;
+                case KCtrlC: g.textIn(r, 12, "^C", kWhite, AlignCenter); break;
+                case KPaste: g.textIn(r, 12, "Paste", kWhite, AlignCenter); break;
+                case KKeyboard: drawIcon(g, IcGlyphKeyboard, r.centered(18, 18), kWhite); break;
+                default: break;
+            }
+            if (!ui.clicked(r)) continue;
+            lastInput_ = ui.time;
+            switch (k) {
+                case KEsc: sendKey(s, KeyEscape); break;
+                case KTab: sendKey(s, KeyTab); break;
+                case KCtrl: s.ctrl = !s.ctrl; break;
+                case KAlt: s.alt = !s.alt; break;
+                case KLeft: sendKey(s, KeyLeft); break;
+                case KRight: sendKey(s, KeyRight); break;
+                case KUp: sendKey(s, KeyUp); break;
+                case KDown: sendKey(s, KeyDown); break;
+                case KCtrlC:
+                    s.ctrl = s.alt = false;
+                    if (s.exited)
+                        sendKey(s, KeyEnter);
+                    else
+                        send(s, "\x03");
+                    break;
+                case KPaste: paste(s); break;
+                case KKeyboard: ui.requestKeyboard = true; break;
+                default: break;
+            }
+        }
+    }
+
     void drawMenu(Ui& ui, const Rect& c) {
         Gfx& g = *ui.g;
-        const char* items[] = {"PowerShell", "Command Prompt", "Clear buffer", "Close other tabs"};
-        int n = 4;
+        const char* items[] = {"PowerShell", "Command Prompt", "Debian (Linux)", "Clear buffer", "Close other tabs"};
+        int n = 5;
         Rect m{std::min(menuX_, c.r() - 230), c.y + 4, 222, n * 36.f + 8 + 9};
         g.shadow(m, 8, 16, rgb(0x000000, 0.6f));
         g.rect(m, rgb(0x2C2C2C), 8);
@@ -407,16 +994,16 @@ private:
         int chosen = -1;
         float y = m.y + 4;
         for (int i = 0; i < n; i++) {
-            if (i == 2) {
+            if (i == 3) {
                 g.rect({m.x + 8, y + 4, m.w - 16, 1}, rgb(0xFFFFFF, 0.1f));
                 y += 9;
             }
             Rect r{m.x + 4, y, m.w - 8, 34};
             if (ui.held(r)) g.rect(r, rgb(0xFFFFFF, 0.08f), 4);
-            if (i < 2)
+            if (i < 3)
                 drawProfileIcon(g, i, {r.x + 10, r.cy() - 8, 16, 16});
             else
-                drawIcon(g, i == 2 ? IcGlyphTrash : IcGlyphClose, {r.x + 10, r.cy() - 8, 16, 16}, kWhite);
+                drawIcon(g, i == 3 ? IcGlyphTrash : IcGlyphClose, {r.x + 10, r.cy() - 8, 16, 16}, kWhite);
             g.textIn({r.x + 38, r.y, r.w - 40, r.h}, 12.5f, items[i], kWhite);
             if (ui.clicked(r)) chosen = i;
             y += 36;
@@ -425,8 +1012,13 @@ private:
             menuOpen_ = false;
             if (chosen == 0) addTab(ProfilePowerShell, curSession().cwd, *shell);
             if (chosen == 1) addTab(ProfileCmd, curSession().cwd, *shell);
-            if (chosen == 2) curSession().out.clear();
+            if (chosen == 2) addTab(ProfileLinux, curSession().cwd, *shell);
             if (chosen == 3) {
+                Session& cs = curSession();
+                cs.out.clear();
+                if (cs.vt && cs.pty && !cs.exited) cs.pty->write(std::string(1, '\x0c'));
+            }
+            if (chosen == 4) {
                 auto keep = std::move(tabs_[(size_t)cur_]);
                 tabs_.clear();
                 tabs_.push_back(std::move(keep));
@@ -550,6 +1142,8 @@ private:
             {"history", "Show the command history"},
             {"start <app> / Start-Process", "Open notepad, calc, paint, explorer, browser, settings"},
             {"powershell / cmd", "Open a new tab with that shell"},
+            {"wsl / bash / debian", "Open a Debian Linux tab (wsl --install installs it)"},
+            {"claude", "Install and start Claude Code in the Linux tab"},
             {"shutdown /s /r /l", "Shut down, restart or lock WinDroid"},
             {"exit", "Close the tab"},
         };
@@ -828,6 +1422,39 @@ private:
             addTab(ProfileCmd, s.cwd, *sh);
         } else if (c == "powershell" || c == "pwsh" || c == "powershell.exe" || c == "pwsh.exe") {
             addTab(ProfilePowerShell, s.cwd, *sh);
+        } else if (c == "wsl" || c == "wsl.exe" || c == "bash" || c == "bash.exe" || c == "debian" || c == "linux" ||
+                   c == "claude" || c == "claude.exe") {
+            std::string sub = toLower(arg1(a));
+            if ((c == "wsl" || c == "wsl.exe") && (sub == "--install" || sub == "-i" || hasFlag(a, "--install"))) {
+                std::string st = sh->sys("rt.status");
+                if (st.size() > 2 && st[2] == '1') {
+                    say(s, "Debian is already installed. Type 'wsl' to open it.");
+                } else {
+                    sh->sys("rt.install", "");
+                    say(s, "Installing Debian (the Linux environment of the Windows compatibility runtime)...");
+                    say(s, "This downloads a few hundred MB. Follow the progress in Settings > Apps.", kGray);
+                }
+            } else if ((c == "wsl" || c == "wsl.exe") && (hasFlag(a, "--status") || hasFlag(a, "-l") || hasFlag(a, "--list"))) {
+                std::string st = sh->sys("rt.status");
+                bool on = st.size() > 2 && st[2] == '1';
+                say(s, on ? "  NAME      STATE" : "There are no installed distributions. Run 'wsl --install' to install Debian.");
+                if (on) say(s, "* Debian    Ready");
+            } else {
+                std::string run;
+                if (c == "claude" || c == "claude.exe") {
+                    run = "claude";
+                    if (!restText.empty()) run += " " + restText;
+                } else if (!restText.empty() && restText != "~") {
+                    run = restText;
+                    if (run.rfind("-e ", 0) == 0 || run.rfind("--exec ", 0) == 0) run = run.substr(run.find(' ') + 1);
+                }
+                auto t = std::make_unique<Session>();
+                t->profile = ProfileLinux;
+                t->cwd = s.cwd;
+                tabs_.push_back(std::move(t));
+                cur_ = (int)tabs_.size() - 1;
+                startLinux(*tabs_.back(), run);
+            }
         } else if (c == "shutdown" || c == "stop-computer" || c == "restart-computer") {
             std::string f = toLower(restText);
             if (c == "stop-computer" || f.find("/s") != std::string::npos)

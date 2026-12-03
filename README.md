@@ -26,7 +26,7 @@
 | Notepad | Word wrapped text editor with caret, zoom, Save and Save as |
 | Calculator | Standard calculator with the same behavior as the Windows one |
 | Settings | System, Personalization, Accounts, Time & language and About (real device specs and GPU) |
-| Terminal | Windows Terminal style app with tabs in the title bar, PowerShell and Command Prompt profiles, Campbell colors, syntax highlighting, history and commands like `ls`, `cd`, `Get-Content`, `New-Item`, `Remove-Item`, `tree`, `systeminfo`, `start` |
+| Terminal | Windows Terminal style app with tabs in the title bar, PowerShell, Command Prompt and Debian (Linux) profiles, Campbell colors, syntax highlighting, history and commands like `ls`, `cd`, `Get-Content`, `New-Item`, `Remove-Item`, `tree`, `systeminfo`, `start` |
 | Paint | Brush, eraser, bucket fill, 12 colors, undo, saves and opens `.bmp` files |
 | Minesweeper | Classic 9x9 game, long press or flag mode to place flags |
 
@@ -152,6 +152,19 @@ The Browser keeps its own disk cache next to the Chromium one, so pages and web 
 
 Settings > System > Storage > Temporary files works like the Windows 11 page: a usage bar split by category, the cache switch, size limit and loading mode, hit rate, files served from cache and data saved, a breakdown by file type, the sites using the most space (remove any of them), and checkboxes to remove the smart web cache, the browser engine cache, or cookies and site data. Open it from the Terminal with `start ms-settings:tempfiles`.
 
+## Linux terminal and Claude Code
+
+The Terminal has a **Debian (Linux)** profile, like WSL in Windows Terminal. It runs a real `bash` in the Debian arm64 root filesystem of the Windows runtime (through proot, with fake root so `apt` works), connected to a real pseudo-terminal:
+
+- Open it from the tab menu (the ⌄ button), or type `wsl`, `bash` or `debian` in PowerShell. `wsl --install` installs Debian if the runtime isn't there yet
+- A full xterm-compatible emulator: 256 colors and true color, bold/dim/italic/underline/inverse, alternate screen, scroll regions, bracketed paste, cursor reports, OSC titles, hyperlinks and clipboard (OSC 52), 5000 lines of scrollback
+- Box drawing, block elements, Braille spinners and common symbols are drawn as vector shapes, so TUIs look right with the system mono font
+- A key bar with Esc, Tab, sticky Ctrl and Alt, arrows, ^C, Paste and the keyboard. Hardware keyboards send Ctrl+letter
+- Tap a link to open it in your browser (also used by `xdg-open`), long press a line to copy it or the link in it
+- Your `C:` drive is at `/mnt/c`
+
+**Claude Code**: type `claude` (in the Linux tab or in PowerShell). The first time it offers to install it: it installs `curl`, `git` and `ripgrep` with apt and runs the official installer (`curl -fsSL https://claude.ai/install.sh | bash`), falling back to `npm install -g @anthropic-ai/claude-code` if the native build doesn't run. To sign in, tap the link Claude Code shows, sign in in your browser, then use **Paste** to send the code back. `claude-install` reinstalls or updates it.
+
 ## Sounds
 
 WinDroid plays its own synthesized system sounds in the spirit of Windows 11: startup, sign in, shut down, notification, message, error, device connected and disconnected, and volume change. They are generated as WAV files on first launch (`core/Sound.cpp`) and can be turned off or tried in Settings > System > Sound. The volume slider in Quick Settings sets their volume.
@@ -189,7 +202,7 @@ Limits: there is no sound and no GPU acceleration (graphics are drawn in softwar
 
 ```
 app/src/main/cpp
-  core/       renderer (batched SDF quads), font atlas (stb_truetype), immediate mode UI, file system
+  core/       renderer (batched SDF quads), font atlas (stb_truetype), immediate mode UI, file system, pty and VT emulator
   shell/      shell, taskbar, start menu, flyouts, window manager, touch keyboard, icons
   apps/       Explorer, Notepad, Calculator, Settings, Terminal, Paint, Minesweeper, dialogs
   platform/   android_main, EGL, input and JNI glue

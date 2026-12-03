@@ -561,6 +561,167 @@ final class WinRuntime {
         return pb;
     }
 
+    private static final String LINUX_PROFILE = "export PATH=\"$HOME/.local/bin:$PATH\"\n"
+            + "export BROWSER=/usr/local/bin/xdg-open\n"
+            + "export TERM_PROGRAM=WinDroid\n"
+            + "if [ -n \"$BASH_VERSION\" ]; then\n"
+            + "  PS1='\\[\\e[1;32m\\]\\u@debian\\[\\e[0m\\]:\\[\\e[1;34m\\]\\w\\[\\e[0m\\]\\$ '\n"
+            + "  alias ls='ls --color=auto'\n"
+            + "  alias grep='grep --color=auto'\n"
+            + "fi\n";
+
+    private static final String LINUX_OPEN = "#!/bin/sh\n"
+            + "for u in \"$@\"; do\n"
+            + "  printf '%s\\n' \"$u\" >> /tmp/.windroid-open\n"
+            + "done\n"
+            + "exit 0\n";
+
+    private static final String CLAUDE_WRAPPER = "#!/bin/bash\n"
+            + "for c in \"$HOME/.local/bin/claude\" /usr/bin/claude; do\n"
+            + "  if [ -x \"$c\" ]; then exec \"$c\" \"$@\"; fi\n"
+            + "done\n"
+            + "echo \"Claude Code isn't installed yet.\"\n"
+            + "read -r -p \"Install it now? [Y/n] \" answer\n"
+            + "case \"$answer\" in\n"
+            + "  [nN]*) exit 1 ;;\n"
+            + "esac\n"
+            + "claude-install || exit 1\n"
+            + "for c in \"$HOME/.local/bin/claude\" /usr/bin/claude; do\n"
+            + "  if [ -x \"$c\" ]; then exec \"$c\" \"$@\"; fi\n"
+            + "done\n"
+            + "echo \"Claude Code was installed but couldn't be found.\"\n"
+            + "exit 1\n";
+
+    private static final String CLAUDE_INSTALL = "#!/bin/bash\n"
+            + "set -e\n"
+            + "export DEBIAN_FRONTEND=noninteractive\n"
+            + "step() { printf '\\033[1;36m==>\\033[0m %s\\n' \"$1\"; }\n"
+            + "missing=\"\"\n"
+            + "command -v curl >/dev/null 2>&1 || missing=\"$missing curl\"\n"
+            + "command -v git >/dev/null 2>&1 || missing=\"$missing git\"\n"
+            + "command -v rg >/dev/null 2>&1 || missing=\"$missing ripgrep\"\n"
+            + "command -v less >/dev/null 2>&1 || missing=\"$missing less\"\n"
+            + "command -v ps >/dev/null 2>&1 || missing=\"$missing procps\"\n"
+            + "if [ -n \"$missing\" ]; then\n"
+            + "  step \"Installing$missing\"\n"
+            + "  apt-get update\n"
+            + "  apt-get install -y --no-install-recommends ca-certificates$missing\n"
+            + "fi\n"
+            + "step \"Installing Claude Code\"\n"
+            + "if curl -fsSL https://claude.ai/install.sh | bash && \"$HOME/.local/bin/claude\" --version >/dev/null 2>&1; then\n"
+            + "  printf '\\033[1;32mClaude Code is installed.\\033[0m Run: claude\\n'\n"
+            + "  exit 0\n"
+            + "fi\n"
+            + "step \"The native installer didn't work here, installing with npm instead\"\n"
+            + "apt-get install -y --no-install-recommends nodejs npm\n"
+            + "npm install -g @anthropic-ai/claude-code\n"
+            + "/usr/bin/claude --version\n"
+            + "printf '\\033[1;32mClaude Code is installed.\\033[0m Run: claude\\n'\n";
+
+    private void writeExecutable(File f, String text) throws IOException {
+        File dir = f.getParentFile();
+        if (dir != null) dir.mkdirs();
+        if (f.exists() && !f.isFile()) f.delete();
+        write(f, text);
+        f.setExecutable(true, false);
+        f.setReadable(true, false);
+    }
+
+    private void setupLinux() throws IOException {
+        File resolv = new File(rootfs, "etc/resolv.conf");
+        String current = "";
+        if (resolv.isFile()) {
+            try (InputStream in = new FileInputStream(resolv)) {
+                byte[] buf = new byte[4096];
+                int n = in.read(buf);
+                if (n > 0) current = new String(buf, 0, n, StandardCharsets.UTF_8);
+            }
+        }
+        if (!current.contains("nameserver")) {
+            resolv.delete();
+            write(resolv, "nameserver 8.8.8.8\nnameserver 1.1.1.1\n");
+        }
+        File hosts = new File(rootfs, "etc/hosts");
+        if (!hosts.isFile()) {
+            hosts.delete();
+            write(hosts, "127.0.0.1 localhost\n::1 localhost ip6-localhost ip6-loopback\n");
+        }
+        File apt = new File(rootfs, "etc/apt/apt.conf.d/99windroid");
+        apt.getParentFile().mkdirs();
+        write(apt, "APT::Sandbox::User \"root\";\nAcquire::Retries \"3\";\n");
+        File profile = new File(rootfs, "etc/profile.d/windroid.sh");
+        profile.getParentFile().mkdirs();
+        write(profile, LINUX_PROFILE);
+        File bin = new File(rootfs, "usr/local/bin");
+        writeExecutable(new File(bin, "xdg-open"), LINUX_OPEN);
+        writeExecutable(new File(bin, "sensible-browser"), LINUX_OPEN);
+        writeExecutable(new File(bin, "claude"), CLAUDE_WRAPPER);
+        writeExecutable(new File(bin, "claude-install"), CLAUDE_INSTALL);
+        new File(rootfs, "root/.local/bin").mkdirs();
+    }
+
+    String linuxPrepare() {
+        if (!proot.isFile() || !loader.isFile()) return "E\tproot is not included in this build of WinDroid.\n";
+        if (!installed()) return "E\tDebian isn't installed yet. It comes with the Windows compatibility runtime.\n";
+        if (!proot.canExecute() && !proot.setExecutable(true)) return "E\tCouldn't start proot.\n";
+        try {
+            migratePrefix();
+            tmp.mkdirs();
+            shm.mkdirs();
+            prootTmp.mkdirs();
+            drive.mkdirs();
+            prefix.mkdirs();
+            new File(rootfs, "mnt/c").mkdirs();
+            setupLinux();
+        } catch (IOException e) {
+            return "E\tCouldn't prepare Debian: " + e.getMessage() + "\n";
+        }
+        List<String> cmd = new ArrayList<>();
+        cmd.add(proot.getPath());
+        cmd.add("--kill-on-exit");
+        cmd.add("--link2symlink");
+        cmd.add("-0");
+        cmd.add("-r");
+        cmd.add(rootfs.getPath());
+        for (String b : new String[] {"/dev", "/proc", "/sys", tmp.getPath() + ":/tmp", shm.getPath() + ":/dev/shm",
+                drive.getPath() + ":/mnt/c", prefix.getPath() + ":" + PREFIX}) {
+            cmd.add("-b");
+            cmd.add(b);
+        }
+        cmd.add("-w");
+        cmd.add("/root");
+        cmd.add("/usr/bin/env");
+        cmd.add("-i");
+        cmd.add("HOME=/root");
+        cmd.add("USER=root");
+        cmd.add("LOGNAME=root");
+        cmd.add("SHELL=/bin/bash");
+        cmd.add("TERM=xterm-256color");
+        cmd.add("COLORTERM=truecolor");
+        cmd.add("LANG=C.UTF-8");
+        cmd.add("TMPDIR=/tmp");
+        cmd.add("PATH=/root/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin");
+        cmd.add("BROWSER=/usr/local/bin/xdg-open");
+        cmd.add("DISPLAY=" + DISPLAY);
+        cmd.add("/bin/bash");
+        cmd.add("-l");
+        StringBuilder sb = new StringBuilder();
+        for (String a : cmd) sb.append("A\t").append(a).append('\n');
+        Map<String, String> env = new HashMap<>(System.getenv());
+        env.put("LD_LIBRARY_PATH", libDir.getPath());
+        env.put("PROOT_LOADER", loader.getPath());
+        env.put("PROOT_TMP_DIR", prootTmp.getPath());
+        env.remove("LD_PRELOAD");
+        for (Map.Entry<String, String> e : env.entrySet()) {
+            String v = e.getValue();
+            if (e.getKey() == null || v == null || v.indexOf('\n') >= 0) continue;
+            sb.append("V\t").append(e.getKey()).append('=').append(v).append('\n');
+        }
+        sb.append("D\t").append(base.getPath()).append('\n');
+        sb.append("O\t").append(new File(tmp, ".windroid-open").getPath()).append('\n');
+        return sb.toString();
+    }
+
     private String check() {
         if (!proot.isFile() || !loader.isFile()) return "proot is not included in this build of WinDroid.";
         if (!installed()) return "The Windows compatibility runtime is not installed.";

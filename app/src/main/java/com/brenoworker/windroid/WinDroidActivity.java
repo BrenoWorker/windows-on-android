@@ -556,6 +556,15 @@ public class WinDroidActivity extends NativeActivity {
     private String dispatch(String cmd, final String arg) {
         if (cmd.startsWith("ext.")) return extensions == null ? "" : extensions.sys(cmd, arg);
         if (cmd.startsWith("cache.")) return cacheCommand(cmd, arg);
+        if (cmd.equals("url.open")) {
+            openExternal(arg);
+            return "";
+        }
+        if (cmd.equals("clip.get")) return clipboardText();
+        if (cmd.equals("clip.set")) {
+            setClipboard(arg);
+            return "";
+        }
         final BluetoothHub bt = bluetooth;
         final WinRuntime rt = winRuntime;
         if (bt == null || rt == null) return "";
@@ -656,6 +665,8 @@ public class WinDroidActivity extends NativeActivity {
             case "dl.clear":
                 if (downloads != null) downloads.clear();
                 return "";
+            case "lx.prepare":
+                return rt.linuxPrepare();
             case "rt.status":
                 return rt.status();
             case "rt.install":
@@ -706,6 +717,60 @@ public class WinDroidActivity extends NativeActivity {
             default:
                 return "";
         }
+    }
+
+    private void openExternal(final String url) {
+        if (url == null || !(url.startsWith("http://") || url.startsWith("https://"))) return;
+        ui(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+                    intent.addCategory(Intent.CATEGORY_BROWSABLE);
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(intent);
+                } catch (Exception ignored) {
+                }
+            }
+        });
+    }
+
+    private String clipboardText() {
+        final String[] out = {""};
+        final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+        ui(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                    android.content.ClipData clip = cm == null ? null : cm.getPrimaryClip();
+                    if (clip != null && clip.getItemCount() > 0) {
+                        CharSequence t = clip.getItemAt(0).coerceToText(WinDroidActivity.this);
+                        if (t != null) out[0] = t.toString();
+                    }
+                } catch (Exception ignored) {
+                }
+                latch.countDown();
+            }
+        });
+        try {
+            latch.await(2, java.util.concurrent.TimeUnit.SECONDS);
+        } catch (InterruptedException ignored) {
+        }
+        return out[0];
+    }
+
+    private void setClipboard(final String text) {
+        ui(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                    if (cm != null) cm.setPrimaryClip(android.content.ClipData.newPlainText("WinDroid", text));
+                } catch (Exception ignored) {
+                }
+            }
+        });
     }
 
     private void applyCachePolicy() {

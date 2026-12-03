@@ -537,7 +537,13 @@ int32_t onInput(android_app* app, AInputEvent* event) {
             e.shell->key(k);
             return 1;
         }
-        uint32_t cp = unicodeFor(e, code, AKeyEvent_getMetaState(event));
+        int32_t meta = AKeyEvent_getMetaState(event);
+        if ((meta & AMETA_CTRL_ON) && code >= AKEYCODE_A && code <= AKEYCODE_Z) {
+            e.shell->hardwareKeyInput();
+            e.shell->character((uint32_t)(code - AKEYCODE_A + 1));
+            return 1;
+        }
+        uint32_t cp = unicodeFor(e, code, meta);
         if (cp >= 32) {
             e.shell->hardwareKeyInput();
             e.shell->character(cp);
