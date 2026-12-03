@@ -126,7 +126,7 @@ private:
                     }
                 findFocus_ = false;
             }
-            if (findFocus_ && ui.pressed && !sb.contains(ui.x, ui.y)) findFocus_ = false;
+            if (findFocus_ && ui.pressedAway(sb)) findFocus_ = false;
             drawIcon(g, IcGlyphSearch, {sb.r() - 28, sb.cy() - 7, 14, 14}, th.textDim);
             q = find_.text;
             y += 48;

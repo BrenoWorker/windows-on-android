@@ -71,7 +71,7 @@ public:
                     shell->message("File Explorer", "Windroid can't find '" + t + "'. Check the spelling and try again.");
             }
         }
-        if (wasFocus && ui.pressed && !addrBox.contains(ui.x, ui.y)) addrFocus_ = false;
+        if (wasFocus && ui.pressedAway(addrBox)) addrFocus_ = false;
 
         Rect cmd{c.x, addr.b() + 2, c.w, 42};
         g.rect({cmd.x, cmd.y, cmd.w, 1}, th.border);

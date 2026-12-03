@@ -449,7 +449,7 @@ private:
         float listH = dls_.empty() ? 70.f : visibleRows * rowH;
         float h = std::min(52 + listH + 8, c.b() - bar.b() - 12);
         Rect panel{c.r() - w - 8, bar.b() + 4, w, h};
-        if (ui.pressed && !panel.contains(ui.x, ui.y) && ui.time - dlToggleT_ > 0.05 && !bar.contains(ui.x, ui.y)) {
+        if (ui.pressedAway(panel) && ui.time - dlToggleT_ > 0.05 && !bar.contains(ui.x, ui.y)) {
             dlOpen_ = false;
             return;
         }
@@ -679,7 +679,7 @@ private:
         float h = std::min(52 + cardH + listH + 52, c.b() - bar.b() - 12);
         float px = clampf(extBtn_.r() - w + 40, c.x + 8, c.r() - w - 8);
         Rect panel{px, bar.b() + 4, w, h};
-        if (ui.pressed && !panel.contains(ui.x, ui.y) && ui.time - extToggleT_ > 0.05 && !bar.contains(ui.x, ui.y)) {
+        if (ui.pressedAway(panel) && ui.time - extToggleT_ > 0.05 && !bar.contains(ui.x, ui.y)) {
             extOpen_ = false;
             return;
         }
@@ -972,7 +972,7 @@ private:
         if (!wasFocus && addrFocus_) {
             addrEdit_.set(t_->st_.url);
         }
-        if (addrFocus_ && ui.pressed && !addr.contains(ui.x, ui.y)) addrFocus_ = false;
+        if (addrFocus_ && ui.pressedAway(addr)) addrFocus_ = false;
         drawIcon(g, secure ? IcGlyphLock : (hasWeb ? IcGlyphGlobe : IcGlyphSearch), {addr.x + 12, addr.cy() - 6.5f, 13, 13}, th.textDim);
 
         g.rect({bar.x, bar.b() - 1, bar.w, 1}, th.border);
@@ -1087,7 +1087,7 @@ private:
                 ntpEdit_.set("");
                 ntpFocus_ = false;
             }
-            if (ntpFocus_ && ui.pressed && !box.contains(ui.x, ui.y)) ntpFocus_ = false;
+            if (ntpFocus_ && ui.pressedAway(box)) ntpFocus_ = false;
         } else {
             g.rect(box, th.control, 25);
         }

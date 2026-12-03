@@ -700,6 +700,7 @@ void Shell::processInput() {
         if (e.type == 0) {
             ui_.down = true;
             ui_.pressed = true;
+            ui_.keyboardPress = kbOpen_ && keyboardRect().contains(e.x, e.y);
             ui_.x = ui_.px = ui_.downX = e.x;
             ui_.y = ui_.py = ui_.downY = e.y;
             ui_.dragged = false;

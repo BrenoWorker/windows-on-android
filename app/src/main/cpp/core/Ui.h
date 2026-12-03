@@ -44,6 +44,7 @@ struct Ui {
     bool focus = false;
     bool down = false;
     bool pressed = false;
+    bool keyboardPress = false;
     bool released = false;
     bool dragged = false;
     bool longPress = false;
@@ -62,6 +63,7 @@ struct Ui {
     bool doubleClicked(const Rect& r) const { return clicked(r) && taps >= 2; }
     bool held(const Rect& r) const;
     bool pressedIn(const Rect& r) const;
+    bool pressedAway(const Rect& r) const { return pressed && !keyboardPress && !r.contains(x, y); }
     bool dragging(const Rect& r) const;
     bool longPressed(const Rect& r) const;
     bool startedIn(const Rect& r) const { return active && r.contains(downX, downY); }
