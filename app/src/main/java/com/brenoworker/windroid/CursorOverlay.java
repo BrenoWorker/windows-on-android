@@ -104,7 +104,7 @@ final class CursorOverlay {
         popup.setClippingEnabled(false);
         popup.setAnimationStyle(0);
         popup.setInputMethodMode(PopupWindow.INPUT_METHOD_NOT_NEEDED);
-        popup.setWindowLayoutType(WindowManager.LayoutParams.TYPE_APPLICATION_ABOVE_SUB_PANEL);
+        popup.setWindowLayoutType(WindowManager.LayoutParams.TYPE_APPLICATION_SUB_PANEL);
         try {
             popup.showAtLocation(decor, Gravity.NO_GRAVITY, 0, 0);
         } catch (RuntimeException e) {
